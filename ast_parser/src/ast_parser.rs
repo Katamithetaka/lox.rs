@@ -1,8 +1,8 @@
-use std::{fmt::Display, iter::Peekable, process::{ExitCode, Termination}};
+use std::{iter::Peekable};
 
-use common::line_type;
+use common::{error::{ParserError, ParserErrorDetails}, keywords::Keyword, line_type, tokens::TokenKind};
 
-use crate::{expressions::{Expressions, get_expression::GetExpression, group::Group, prelude::{AssignmentExpression, BinaryExpression, BinaryOp, CallExpression, EqualityExpression, EqualityOp, Identifier, LogicalExpression, LogicalOp, RelationalExpression, RelationalOp, UnaryExpression, UnaryOp}, set_expression::SetExpression, super_expression::Super, this_expression::This}, scanner::{Keyword, Token, TokenKind}, statements::{Statements, prelude::{BlockStatement, ClassDeclareStatement, DeclareStatement, ExprStatement, ForStatement, FunctionDeclareStatement, IfStatement, PrintStatement, ReturnStatement, WhileStatement}}, value::FunctionKind};
+use crate::{expressions::{Expressions, get_expression::GetExpression, group::Group, prelude::{AssignmentExpression, BinaryExpression, BinaryOp, CallExpression, EqualityExpression, EqualityOp, Identifier, LogicalExpression, LogicalOp, RelationalExpression, RelationalOp, UnaryExpression, UnaryOp}, set_expression::SetExpression, super_expression::Super, this_expression::This}, scanner::{Token}, statements::{Statements, prelude::{BlockStatement, ClassDeclareStatement, DeclareStatement, ExprStatement, ForStatement, FunctionDeclareStatement, IfStatement, PrintStatement, ReturnStatement, WhileStatement}}, value::FunctionKind};
 
 
 
@@ -23,60 +23,7 @@ pub struct AstParser<'a> {
     state: AstParserState<'a>,
 }
 
-#[derive(thiserror::Error, Debug)]
-/// Represents an error encountered during parsing.
-///
-/// This struct contains details about the error and the line number where it occurred.
-pub struct ParserError {
-    /// The specific details of the parsing error.
-    pub error: ParserErrorDetails,
-    /// The line number where the error occurred.
-    pub line: line_type,
-}
 
-impl Termination for ParserError {
-    fn report(self) -> std::process::ExitCode {
-        ExitCode::from(65)
-    }
-}
-
-impl Display for ParserError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "[line {}] Error: {}", self.line, self.error)
-    }
-}
-
-/// Enum representing the various types of errors that can occur during parsing.
-#[derive(thiserror::Error, Debug)]
-pub enum ParserErrorDetails {
-    /// Error for attempting to redefine a variable in the local scope.
-    #[error("Tried to redefine variable {0} in local scope")]
-    RedefinedVariableInLocalScope(String),
-    /// Error for encountering an unexpected end of file.
-    #[error("Expected token, got EOF")]
-    UnexpectedEof,
-    /// Error for encountering an unexpected token.
-    #[error("Unexpecpected token {0}, expected {1}")]
-    UnexpectedToken(TokenKind, String),
-    /// Error for encountering an invalid token.
-    #[error("Unexpecpected token {0}, expected {1}")]
-    InvalidToken(TokenKind, TokenKind),
-    /// Error for an invalid assignment target.
-    #[error("Invalid assignment target")]
-    InvalidAssignementTarget,
-    #[error("Variable redeclaration")]
-    VariableRedeclaration,
-    #[error("Return statement in top-level code")]
-    InvalidReturnStatement,
-    #[error("This used in top-level code")]
-    InvalidThisUsage,
-    #[error("Super used in top-level code")]
-    InvalidSuperUsage,
-    #[error("Class cannot inherit from themselves!")]
-    InvalidInheritance,
-    #[error("Undefined variable '{0}'")]
-    UndefinedVariable(String),
-}
 
 impl<'a> AstParser<'a> {
     /// Creates a new instance of the AST parser with the given tokens.
@@ -640,5 +587,4 @@ impl<'a> AstParser<'a> {
 /// This allows for easier imports in other parts of the codebase.
 pub mod prelude {
     pub use super::AstParser;
-    pub use super::ParserError;
 }

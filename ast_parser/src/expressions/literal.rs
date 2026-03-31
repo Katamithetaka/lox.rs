@@ -1,8 +1,8 @@
 use std::{fmt::Display};
 
-use common::line_type;
+use common::{keywords::Keyword, line_type, tokens::TokenKind};
 
-use crate::{expressions::LineNumber, scanner::{Keyword, Token, TokenKind}};
+use crate::{expressions::LineNumber, scanner::Token};
 
 
 

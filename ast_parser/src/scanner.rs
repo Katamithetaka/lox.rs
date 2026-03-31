@@ -1,83 +1,14 @@
 use std::{
-    borrow::Cow, fmt::Display, iter::Peekable, process::{ExitCode, Termination}, str::{CharIndices, FromStr}
+    borrow::Cow, fmt::Display, iter::Peekable, str::{CharIndices, FromStr}
 };
 
-use strum::{Display, EnumString, IntoStaticStr};
+use common::{error::ScanningError, keywords::Keyword, tokens::TokenKind};
 
-#[derive(thiserror::Error, Debug, Clone)]
-pub enum ScanningError {
-    #[error("[line {0}] Error: Unterminated string.")]
-    UnterminatedString(usize),
-    #[error("[line {0}] Error: Parsing number literal failed")]
-    InvalidNumber(usize),
-    #[error("[line {0}] Error: Unexpected character: {1}")]
-    LexicalError(usize, char),
-}
 
-impl Termination for ScanningError {
-    fn report(self) -> std::process::ExitCode {
-        ExitCode::from(65)
-    }
-}
 
-#[derive(EnumString, IntoStaticStr, Debug, Clone, Copy, PartialEq, Eq)]
-#[strum(serialize_all = "snake_case")] // Display / IntoStaticStr
-pub enum Keyword {
-    And,
-    Class,
-    Else,
-    False,
-    For,
-    Fun,
-    If,
-    Nil,
-    Or,
-    Print,
-    Return,
-    Super,
-    This,
-    True,
-    Var,
-    While,
-}
 
-impl std::fmt::Display for Keyword {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let str: &'static str = self.into();
-        write!(f, "{}", str.to_uppercase())
-    }
-}
 
-#[derive(Display, IntoStaticStr, Debug, Clone, Copy, PartialEq, Eq)]
-#[strum(serialize_all = "SCREAMING_SNAKE_CASE")]
-pub enum TokenKind {
-    LeftParen,
-    RightParen,
-    LeftBrace,
-    RightBrace,
-    Number,
-    String,
-    Star,
-    Dot,
-    Plus,
-    Comma,
-    Minus,
-    Semicolon,
-    Slash,
-    Equal,
-    Less,
-    Greater,
-    Bang,
-    LessEqual,
-    GreaterEqual,
-    BangEqual,
-    EqualEqual,
-    Identifier,
-    #[strum(to_string = "{0}")]
-    Keyword(Keyword),
-    #[strum(to_string = "EOF")]
-    EOF,
-}
+
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum TokenValue<'a> {
@@ -415,7 +346,6 @@ pub fn tokenize(value: &str) -> Vec<Result<Token<'_>, ScanningError>> {
 }
 
 pub mod prelude {
-    pub use super::ScanningError;
     pub use super::Token;
     pub use super::tokenize;
 }

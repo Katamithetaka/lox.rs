@@ -1,11 +1,12 @@
-use std::{ffi::OsString, fs};
+use std::{ffi::OsString, fs, process::{ExitCode, Termination}};
 
 use ast_parser::{
     ast_parser::AstParser,
     expressions::Expressions,
-    scanner::{ScanningError, Token, tokenize},
+    scanner::{Token, tokenize},
 };
 use clap::{Parser, Subcommand};
+use common::error::{ProgramError, ScanningError};
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
@@ -27,20 +28,20 @@ pub struct Cli {
     pub command: Commands,
 }
 
-fn tokens<'a>(file: &'a str) -> anyhow::Result<Vec<Token<'a>>> {
+fn tokens<'a>(file: &'a str) -> Result<Vec<Token<'a>>, ProgramError> {
     let tokens = tokenize(&file).into_iter().collect::<Result<Vec<_>, _>>()?;
 
     Ok(tokens)
 }
 
-fn parse_expression<'a, 'b>(tokens: &'a [Token<'b>]) -> anyhow::Result<Expressions<'a>> {
+fn parse_expression<'a, 'b>(tokens: &'a [Token<'b>]) -> Result<Expressions<'a>, ProgramError> {
     let mut parser = AstParser::new(&tokens);
     let v = parser.expression()?;
 
     Ok(v)
 }
 
-pub fn execute_command(command: Cli) -> anyhow::Result<()> {
+pub fn execute_command(command: Cli) -> Result<(), ProgramError> {
     match command.command {
         Commands::Tokenize { file_path } => {
             let file_contents = fs::read_to_string(file_path)?;
@@ -87,9 +88,12 @@ pub fn execute_command(command: Cli) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn main() -> anyhow::Result<()> {
+fn main() -> ExitCode {
     // You can use print statements as follows for debugging, they'll be visible when running tests.
 
     let command = Cli::parse();
-    execute_command(command)
+    match execute_command(command) {
+        Ok(_) => ExitCode::SUCCESS,
+        Err(e) => e.report(),
+    }
 }

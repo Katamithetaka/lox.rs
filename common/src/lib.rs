@@ -1,6 +1,10 @@
 #![allow(non_camel_case_types)]
 
 
+pub mod error;
+pub mod tokens;
+pub mod keywords;
+
 pub type varint_type = u32;
 pub type line_type = usize;
 pub type stack_index_type = u8;
