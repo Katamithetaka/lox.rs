@@ -279,9 +279,9 @@ impl Value {
             return true;
         }
         if self.is_bool() {
-            return self.as_bool_unchecked()
+            return !self.as_bool_unchecked()
         }
-        return true;
+        return false;
     }
 
     pub fn to_string(self, heap: &mut Heap) -> String {
