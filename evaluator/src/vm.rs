@@ -102,6 +102,12 @@ impl Vm {
                      reg!(dst) = Value::bool(b != 0);
                  }
 
+                 (Instructions::LoadInt, _, _, _) => {
+                     let (_, dst, v) = get_w16(instruction);
+                     let v = v.cast_signed();
+                     reg!(dst) = Value::number(v as f64);
+                 }
+
 
                  (Instructions::Print, a, _, _) => {
                      println!("{}", reg!(a).to_string(&mut self.heap))
