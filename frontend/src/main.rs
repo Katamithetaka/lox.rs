@@ -3,10 +3,12 @@ use std::{ffi::OsString, fs, process::{ExitCode, Termination}};
 use ast_parser::{
     ast_parser::AstParser,
     expressions::Expressions,
-    scanner::{Token, tokenize},
+    scanner::{Token, tokenize}, statements::prelude::ExprStatement,
 };
 use clap::{Parser, Subcommand};
-use common::error::{ProgramError, ScanningError};
+use common::{chunk::Chunk, error::{ProgramError, ScanningError}, heap::Heap, instructions::Instructions};
+use compiler::compiler::{Compiler, UpvalueDesc};
+use evaluator::vm::Vm;
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
@@ -18,6 +20,11 @@ pub enum Commands {
     Run { file_path: OsString },
     /// Evaluate a expression in a lox file
     Evaluate { file_path: OsString },
+}
+
+pub enum Either<L, R> {
+    Left(L),
+    Right(R)
 }
 
 #[derive(Debug, Parser)] // requires `derive` feature
@@ -34,11 +41,37 @@ fn tokens<'a>(file: &'a str) -> Result<Vec<Token<'a>>, ProgramError> {
     Ok(tokens)
 }
 
-fn parse_expression<'a, 'b>(tokens: &'a [Token<'b>]) -> Result<Expressions<'a>, ProgramError> {
-    let mut parser = AstParser::new(&tokens);
-    let v = parser.expression()?;
+type EvaluateExpr<'a> = Either<Expressions<'a>, ExprStatement<'a>>;
+
+fn parse_expression<'a, 'b>(tokens: &'a [Token<'b>]) -> Result<EvaluateExpr<'a>, ProgramError> {
+    let mut parser1 = AstParser::new(&tokens);
+    let mut parser2 = AstParser::new(&tokens);
+
+    let v = parser1.expression().map(Either::Left).or_else(|_| parser2.expr_statement().map(Either::Right))?;
 
     Ok(v)
+}
+
+fn compile_expression<'a, 'b, 'c>(source: &'a str, name: &'a str, heap: &'c mut Heap, expression: EvaluateExpr) -> Result<Chunk, ProgramError> {
+
+    let mut compiler = Compiler::new(source, name, heap);
+
+    match expression {
+        Either::Left(e) => compiler.compiler_print(e)?,
+        Either::Right(e) => compiler.compiler_print(e.expr)?,
+    };
+
+    compiler.emit(Instructions::Return, 0, 0, 0, 900);
+
+    Ok(compiler.finish().0)
+}
+
+fn evaluate_expression(code: Chunk, heap: Heap) -> Result<(), ProgramError> {
+    let mut vm = Vm::new(heap);
+
+    vm.run(code)?;
+
+    Ok(())
 }
 
 pub fn execute_command(command: Cli) -> Result<(), ProgramError> {
@@ -69,15 +102,20 @@ pub fn execute_command(command: Cli) -> Result<(), ProgramError> {
             let file_contents = fs::read_to_string(file_path)?;
 
             let tokens = tokens(&file_contents)?;
-            let v = parse_expression(&tokens)?;
+            let v = match parse_expression(&tokens)? {
+                Either::Left(e) => e,
+                Either::Right(e) => e.expr,
+            };
 
             println!("{v}");
         }
         Commands::Evaluate { file_path } => {
             let file_contents = fs::read_to_string(file_path)?;
-
+            let mut heap = Heap::new();
             let tokens = tokens(&file_contents)?;
-            let _v = parse_expression(&tokens)?;
+            let v = parse_expression(&tokens)?;
+            let compiled = compile_expression(&file_contents, "expression", &mut heap, v)?;
+            evaluate_expression(compiled, heap)?;
         }
         Commands::Run { file_path } => {
             let file_contents = fs::read_to_string(file_path)?;

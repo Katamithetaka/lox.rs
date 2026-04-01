@@ -1,7 +1,7 @@
 use std::{fmt::Display, process::{ExitCode, Termination}};
 
 
-use crate::{line_type, tokens::TokenKind};
+use crate::{ValueDebugType, line_type, tokens::TokenKind};
 
 #[derive(thiserror::Error, Debug, Clone)]
 pub enum ScanningError {
@@ -72,6 +72,21 @@ pub enum ParserErrorDetails {
     InvalidInheritance,
     #[error("Undefined variable '{0}'")]
     UndefinedVariable(String),
+
+    #[error("Unimplemented")]
+    Unimplemented
+}
+
+#[derive(thiserror::Error, Debug)]
+pub enum EvaluateError {
+    #[error("Invalid value type: {0:?}")]
+    InvalidValueType(ValueDebugType)
+}
+
+impl Termination for EvaluateError {
+    fn report(self) -> ExitCode {
+        ExitCode::from(70)
+    }
 }
 
 
@@ -82,6 +97,8 @@ pub enum ProgramError {
     #[error("{0}")]
     ParserError(#[from] ParserError),
     #[error("{0}")]
+    RuntimeError(#[from] EvaluateError),
+    #[error("{0}")]
     IOError(#[from] std::io::Error)
 }
 
@@ -90,6 +107,7 @@ impl Termination for ProgramError {
         match self {
             ProgramError::ScanningError(scanning_error) => scanning_error.report(),
             ProgramError::ParserError(parser_error) => parser_error.report(),
+            ProgramError::RuntimeError(runtime_error) => runtime_error.report(),
             ProgramError::IOError(_) => ExitCode::FAILURE,
         }
     }

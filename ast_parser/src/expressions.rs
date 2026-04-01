@@ -7,7 +7,6 @@ use std::fmt::Debug;
 use common::line_type;
 
 use crate::expressions::{get_expression::GetExpression, group::Group, literal::Literal, prelude::{AssignmentExpression, BinaryExpression, CallExpression, EqualityExpression, Identifier, LogicalExpression, RelationalExpression, UnaryExpression}, set_expression::SetExpression, super_expression::Super, this_expression::This};
-pub use crate::value::*;
 
 /// Module containing the definition and implementation of assignment expressions.
 pub mod assignment_expression;
@@ -49,7 +48,7 @@ pub mod prelude {
         relation_expression::{RelationalExpression, RelationalOp},
         unary_expression::{UnaryExpression, UnaryOp},
         call_expression::CallExpression,
-        Expressions,  Value,
+        Expressions,
     };
 }
 

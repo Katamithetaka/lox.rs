@@ -1,8 +1,8 @@
 use std::{iter::Peekable};
 
-use common::{error::{ParserError, ParserErrorDetails}, keywords::Keyword, line_type, tokens::TokenKind};
+use common::{error::{ParserError, ParserErrorDetails}, keywords::Keyword, line_type, tokens::TokenKind, value::FunctionKind};
 
-use crate::{expressions::{Expressions, get_expression::GetExpression, group::Group, prelude::{AssignmentExpression, BinaryExpression, BinaryOp, CallExpression, EqualityExpression, EqualityOp, Identifier, LogicalExpression, LogicalOp, RelationalExpression, RelationalOp, UnaryExpression, UnaryOp}, set_expression::SetExpression, super_expression::Super, this_expression::This}, scanner::{Token}, statements::{Statements, prelude::{BlockStatement, ClassDeclareStatement, DeclareStatement, ExprStatement, ForStatement, FunctionDeclareStatement, IfStatement, PrintStatement, ReturnStatement, WhileStatement}}, value::FunctionKind};
+use crate::{expressions::{Expressions, get_expression::GetExpression, group::Group, prelude::{AssignmentExpression, BinaryExpression, BinaryOp, CallExpression, EqualityExpression, EqualityOp, Identifier, LogicalExpression, LogicalOp, RelationalExpression, RelationalOp, UnaryExpression, UnaryOp}, set_expression::SetExpression, super_expression::Super, this_expression::This}, scanner::{Token}, statements::{Statements, prelude::{BlockStatement, ClassDeclareStatement, DeclareStatement, ExprStatement, ForStatement, FunctionDeclareStatement, IfStatement, PrintStatement, ReturnStatement, WhileStatement}}};
 
 
 

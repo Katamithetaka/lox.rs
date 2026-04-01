@@ -9,3 +9,5 @@ rust-version = "1.91"
 ast_parser = { path = "../ast_parser"}
 clap = {version = "4.5.60", features = ["derive"]}
 common = { version = "0.1.0", path = "../common" }
+compiler = { version = "0.1.0", path = "../compiler" }
+evaluator = { version = "0.1.0", path = "../evaluator" }

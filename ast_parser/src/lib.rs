@@ -1,7 +1,6 @@
 pub mod scanner;
 pub mod ast_parser;
 pub mod expressions;
-pub mod value;
 pub mod statements;
 
 pub fn add(left: u64, right: u64) -> u64 {

@@ -1,0 +1,121 @@
+use std::array;
+
+use arrayvec::ArrayVec;
+use common::{chunk::Chunk, error::EvaluateError, heap::{Heap, ObjectId}, instructions::{Instructions, get_w16, get_w24, unpack_instruction}, value::Value};
+
+const MAX_FRAMES: usize = 256;
+const STACK_SIZE: usize = 256 * MAX_FRAMES; // 64 frames * 256 registers
+
+
+pub struct CallFrame {
+    pub closure: ObjectId,     // 4 — for upvalue access
+    pub function: ObjectId,    // 4 — for chunk access
+    pub ip: u32,               // 4 — saved on call, restored on return
+    pub base: u32,             // 4 — register base in value stack
+    pub is_constructor: bool,  // 1
+    pub args_count: u8,        // 1
+                               // 2 pad
+                               // total: 20 bytes
+}
+
+
+
+pub struct Vm {
+    // Call stack — fixed size, no allocation after startup
+    frames: Vec<CallFrame>,
+
+    // Value stack — flat array, registers are offsets into this
+    stack: Box<[Value; STACK_SIZE]>,
+    stack_top: usize,
+
+    // Global variables
+    globals: Vec<Value>,
+
+    // Open upvalues — sorted by stack slot, closed on scope exit
+    open_upvalues: Vec<ObjectId>,
+
+    // The heap — owns all objects
+    heap: Heap,
+}
+
+impl Vm {
+    pub fn new(heap: Heap) -> Vm {
+        Vm {
+            heap,
+            frames: Vec::with_capacity(MAX_FRAMES),
+            stack: Box::new(array::from_fn(|_| Value::null())),
+            stack_top: 1,
+            globals: Vec::new(),
+            open_upvalues: Vec::new(),
+        }
+    }
+
+    pub fn run(&mut self, chunk: Chunk) -> Result<(), EvaluateError> {
+        // Hot state — lives in registers for the duration of the loop
+         let mut ip: usize = 0;
+         let mut base: usize = 0;
+         let mut code: *const u32 = chunk.code.as_ptr();
+         let mut constants: *const Value = chunk.constants.as_ptr();
+
+         macro_rules! load_frame {($frame: ident, $chunk: ident) => {
+             ip        = $frame.ip;
+             base      = $frame.base;
+             code      = $chunk.code.as_ptr();
+             constants = $chunk.constants.as_ptr();
+         }}
+
+         macro_rules! save_frame {() => {
+             self.frames.last_mut().unwrap().ip = ip as u32;
+         }}
+
+         macro_rules! fetch {() => {{
+             let i = unsafe { *code.add(ip) };
+             ip += 1;
+             i
+         }}}
+
+         macro_rules! reg {($r:expr) => {
+             self.stack[base + $r as usize]
+         }}
+
+         macro_rules! constant {($i:expr) => {
+             unsafe { *constants.add($i as usize) }
+         }}
+
+         loop {
+             let instruction = fetch!();
+             match unpack_instruction(instruction) {
+
+
+                 // Loads
+                 (Instructions::LoadConst, dst, _, bx) => {
+                     reg!(dst) = constant!(bx);
+                 }
+
+                 (Instructions::LoadNil, dst, count, _) => {
+                     for i in 0..count as usize {
+                         self.stack[base + dst as usize + i] = Value::null();
+                     }
+                 }
+
+                 (Instructions::LoadBool, dst, b, _) => {
+                     reg!(dst) = Value::bool(b != 0);
+                 }
+
+
+                 (Instructions::Print, a, _, _) => {
+                     println!("{}", reg!(a).to_string(&mut self.heap))
+                 }
+
+                 (Instructions::Return, _, _, _) => {
+                     if self.frames.is_empty() {
+                         return Ok(());
+                     }
+
+                 }
+
+                 _ => unreachable!(),
+             }
+         }
+    }
+}
