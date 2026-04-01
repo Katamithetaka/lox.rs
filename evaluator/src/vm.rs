@@ -124,13 +124,16 @@ impl Vm {
                      if lhs.is_number() && rhs.is_number() {
                          reg!(dst) = Value::number(lhs.as_number_unchecked() + rhs.as_number_unchecked())
                      }
-                     else {
+                     else if lhs.is_string() && rhs.is_string() {
 
                          let lhs = self.heap.get_string(lhs.unwrap_gc())?;
                          let rhs = self.heap.get_string(rhs.unwrap_gc())?;
 
                          let s = self.heap.alloc(Object::String(format!("{}{}", lhs, rhs)));
                          reg!(dst) = Value::string(s);
+                     }
+                     else {
+                         Err(lhs.invalid_value_type())?
                      }
                  }
 
