@@ -3,10 +3,10 @@ use std::{ffi::OsString, fs, process::{ExitCode, Termination}};
 use ast_parser::{
     ast_parser::AstParser,
     expressions::Expressions,
-    scanner::{Token, tokenize}, statements::prelude::ExprStatement,
+    scanner::{Token, tokenize}, statements::{Statements, prelude::ExprStatement},
 };
 use clap::{Parser, Subcommand};
-use common::{chunk::Chunk, error::{ProgramError, ScanningError}, heap::Heap, instructions::Instructions};
+use common::{chunk::Chunk, error::{ProgramError, ScanningError}, heap::{Heap, Upvalue}, instructions::Instructions};
 use compiler::compiler::{Compiler, UpvalueDesc};
 use evaluator::vm::Vm;
 
@@ -74,6 +74,34 @@ fn evaluate_expression(code: Chunk, heap: Heap) -> Result<(), ProgramError> {
     Ok(())
 }
 
+fn parse_statements<'a, 'b>(tokens: &'a [Token<'b>]) -> Result<Vec<Statements<'a>>, ProgramError> {
+    let mut parser1 = AstParser::new(&tokens);
+    let statements = parser1.parse()?;
+    Ok(statements)
+}
+
+fn compile_statements<'a, 'b, 'c>(source: &'a str, name: &'a str, heap: &'c mut Heap, statements: Vec<Statements<'a>>) -> Result<(Chunk, Vec<UpvalueDesc>), ProgramError> {
+
+    let mut compiler = Compiler::new(source, name, heap);
+
+    for instruction in statements {
+        compiler.compile_statement(instruction)?
+    }
+
+    compiler.emit(Instructions::Return, 0, 0, 0, 900);
+
+    Ok(compiler.finish())
+}
+
+fn run_statements(code: Chunk, _: Vec<UpvalueDesc>, heap: Heap) -> Result<(), ProgramError>  {
+    let mut vm = Vm::new(heap);
+
+    vm.run(code)?;
+
+    Ok(())
+}
+
+
 pub fn execute_command(command: Cli) -> Result<(), ProgramError> {
     match command.command {
         Commands::Tokenize { file_path } => {
@@ -119,8 +147,11 @@ pub fn execute_command(command: Cli) -> Result<(), ProgramError> {
         }
         Commands::Run { file_path } => {
             let file_contents = fs::read_to_string(file_path)?;
-
-            let _tokens = tokens(&file_contents)?;
+            let mut heap = Heap::new();
+            let tokens = tokens(&file_contents)?;
+            let v = parse_statements(&tokens)?;
+            let compiled = compile_statements(&file_contents, "statements", &mut heap, v)?;
+            run_statements(compiled.0, compiled.1, heap)?;
         }
     }
     Ok(())

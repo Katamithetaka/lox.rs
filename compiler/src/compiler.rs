@@ -1,4 +1,4 @@
-use ast_parser::{expressions::{Expressions, LineNumber, prelude::{BinaryOp, EqualityOp, Literal, LogicalOp, RelationalOp, UnaryOp}}, scanner::TokenValue};
+use ast_parser::{expressions::{Expressions, LineNumber, prelude::{BinaryOp, EqualityOp, Literal, LogicalOp, RelationalOp, UnaryOp}}, scanner::TokenValue, statements::Statements};
 use common::{chunk::Chunk, error::{ParserError, ParserErrorDetails}, heap::{Heap, Object}, instructions::{Instructions, encode, encode_w16, encode_w24}, keywords::Keyword, line_type, tokens::TokenKind, value::{FunctionKind, Value}};
 
 use crate::register_allocator::RegisterAllocator;
@@ -282,5 +282,17 @@ impl<'src> Compiler<'src> {
         let register = self.compile_expression(expression)?;
         self.emit(Instructions::Print, register, 0, 0, line_number);
         Ok(())
+    }
+
+    pub fn compile_statement<'a>(&mut self, statements: Statements<'a>) -> Result<(), ParserError> {
+        match statements {
+            Statements::PrintStatement(print_statement) => {
+                self.compiler_print(print_statement.expr)
+            },
+            _ => Err(ParserError {
+                error: ParserErrorDetails::Unimplemented,
+                line: 0,
+            })
+        }
     }
 }
