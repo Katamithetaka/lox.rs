@@ -289,6 +289,10 @@ impl<'src> Compiler<'src> {
             Statements::PrintStatement(print_statement) => {
                 self.compiler_print(print_statement.expr)
             },
+            Statements::ExprStatement(expr_statement) => {
+                self.compile_expression(expr_statement.expr)?;
+                Ok(())
+            }
             _ => Err(ParserError {
                 error: ParserErrorDetails::Unimplemented,
                 line: 0,
