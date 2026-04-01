@@ -88,7 +88,7 @@ impl Vm {
 
 
                  // Loads
-                 (Instructions::LoadConst, dst, _, bx) => {
+                 (Instructions::LoadConst, dst, bx, _) => {
                      reg!(dst) = constant!(bx);
                  }
 
@@ -125,6 +125,7 @@ impl Vm {
                          reg!(dst) = Value::number(lhs.as_number_unchecked() + rhs.as_number_unchecked())
                      }
                      else {
+
                          let lhs = self.heap.get_string(lhs.unwrap_gc())?;
                          let rhs = self.heap.get_string(rhs.unwrap_gc())?;
 
