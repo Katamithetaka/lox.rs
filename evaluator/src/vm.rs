@@ -1,7 +1,7 @@
 use std::array;
 
 use arrayvec::ArrayVec;
-use common::{chunk::Chunk, error::EvaluateError, heap::{Heap, ObjectId}, instructions::{Instructions, get_w16, get_w24, unpack_instruction}, value::Value};
+use common::{chunk::Chunk, error::EvaluateError, heap::{Heap, Object, ObjectId}, instructions::{Instructions, get_w16, get_w24, unpack_instruction}, value::Value};
 
 const MAX_FRAMES: usize = 256;
 const STACK_SIZE: usize = 256 * MAX_FRAMES; // 64 frames * 256 registers
@@ -108,17 +108,77 @@ impl Vm {
                      reg!(dst) = Value::number(v as f64);
                  }
 
+                 // Arithmetic
 
-                 (Instructions::Print, a, _, _) => {
-                     println!("{}", reg!(a).to_string(&mut self.heap))
+                 (Instructions::Neg, dst, src, _) => {
+                     reg!(dst) = Value::number(-reg!(src).as_number()?)
                  }
+
+                 (Instructions::Not, dst, src, _) => {
+                     reg!(dst) = Value::bool(reg!(src).is_falsy())
+                 }
+
+                 (Instructions::Add, dst, lhs, rhs) => {
+                     let lhs = reg!(lhs);
+                     let rhs = reg!(rhs);
+                     if lhs.is_number() && rhs.is_number() {
+                         reg!(dst) = Value::number(lhs.as_number_unchecked() + rhs.as_number_unchecked())
+                     }
+                     else {
+                         let lhs = self.heap.get_string(lhs.unwrap_gc())?;
+                         let rhs = self.heap.get_string(rhs.unwrap_gc())?;
+
+                         let s = self.heap.alloc(Object::String(format!("{}{}", lhs, rhs)));
+                         reg!(dst) = Value::string(s);
+                     }
+                 }
+
+                 (Instructions::Sub, dst, lhs, rhs) => {
+                     reg!(dst) = Value::number(reg!(lhs).as_number()? - reg!(rhs).as_number()?)
+                 }
+
+                 (Instructions::Mul, dst, lhs, rhs) => {
+                     reg!(dst) = Value::number(reg!(lhs).as_number()? * reg!(rhs).as_number()?)
+                 }
+                 (Instructions::Div, dst, lhs, rhs) => {
+                     reg!(dst) = Value::number(reg!(lhs).as_number()? / reg!(rhs).as_number()?)
+                 }
+
+                 // Comp
+                 (Instructions::Lt, dst, lhs, rhs) => {
+                     reg!(dst) = Value::bool(reg!(lhs).as_number()? < reg!(rhs).as_number()?)
+                 }
+                 (Instructions::Gt, dst, lhs, rhs) => {
+                     reg!(dst) = Value::bool(reg!(lhs).as_number()? > reg!(rhs).as_number()?)
+                 }
+                 (Instructions::Lte, dst, lhs, rhs) => {
+                     reg!(dst) = Value::bool(reg!(lhs).as_number()? <= reg!(rhs).as_number()?)
+                 }
+                 (Instructions::Gte, dst, lhs, rhs) => {
+                     reg!(dst) = Value::bool(reg!(lhs).as_number()? >= reg!(rhs).as_number()?)
+                 }
+
+                 (Instructions::Eq, dst, lhs, rhs) => {
+                     reg!(dst) = Value::bool(reg!(lhs).equals(reg!(rhs), &self.heap))
+                 }
+                 (Instructions::Neq, dst, lhs, rhs) => {
+                     reg!(dst) = Value::bool(!(reg!(lhs).equals(reg!(rhs), &self.heap)))
+                 }
+
+                 // Call
 
                  (Instructions::Return, _, _, _) => {
                      if self.frames.is_empty() {
                          return Ok(());
                      }
-
                  }
+
+
+                 // Misc
+                 (Instructions::Print, a, _, _) => {
+                     println!("{}", reg!(a).to_string(&mut self.heap))
+                 }
+
 
                  _ => unreachable!(),
              }

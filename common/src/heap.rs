@@ -1,3 +1,5 @@
+use crate::error::EvaluateError;
+
 pub struct ObjectId(pub u32);
 
 
@@ -43,6 +45,14 @@ impl Heap {
     #[inline]
     pub fn get(&self, id: ObjectId) -> &Object {
         unsafe { self.objects.get_unchecked(id.0 as usize) }
+    }
+
+    #[inline]
+    pub fn get_string(&self, id: ObjectId) -> Result<&LoxString, EvaluateError> {
+        match self.get(id) {
+            Object::String(s) => Some(s),
+            _ => None
+        }.ok_or_else(|| EvaluateError::InvalidHeapType)
     }
 
     #[inline]

@@ -306,8 +306,22 @@ impl Value {
                 Object::GlobalFunction(_) => todo!(),
             }
         }
+    }
 
-
+    pub fn equals(self, rhs: Value, heap: &Heap) -> bool {
+        if self.0 == rhs.0 {
+            true
+        }
+        else {
+            if self.is_string() && rhs.is_string() {
+                let lhs = heap.get_string(self.unwrap_gc()).unwrap();
+                let rhs = heap.get_string(rhs.unwrap_gc()).unwrap();
+                return lhs == rhs;
+            }
+            else {
+                false
+            }
+        }
     }
 }
 

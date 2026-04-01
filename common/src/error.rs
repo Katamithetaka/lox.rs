@@ -80,7 +80,9 @@ pub enum ParserErrorDetails {
 #[derive(thiserror::Error, Debug)]
 pub enum EvaluateError {
     #[error("Invalid value type: {0:?}")]
-    InvalidValueType(ValueDebugType)
+    InvalidValueType(ValueDebugType),
+    #[error("Invalid heap type")]
+    InvalidHeapType,
 }
 
 impl Termination for EvaluateError {

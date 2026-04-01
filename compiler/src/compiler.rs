@@ -1,4 +1,4 @@
-use ast_parser::{expressions::{Expressions, LineNumber, prelude::Literal}, scanner::TokenValue};
+use ast_parser::{expressions::{Expressions, LineNumber, prelude::{BinaryOp, EqualityOp, Literal, LogicalOp, RelationalOp, UnaryOp}}, scanner::TokenValue};
 use common::{chunk::Chunk, error::{ParserError, ParserErrorDetails}, heap::{Heap, Object}, instructions::{Instructions, encode, encode_w16, encode_w24}, keywords::Keyword, line_type, tokens::TokenKind, value::{FunctionKind, Value}};
 
 use crate::register_allocator::RegisterAllocator;
@@ -208,6 +208,67 @@ impl<'src> Compiler<'src> {
         match expression {
             Expressions::Literal(literal) => {
                 Ok(self.compile_literal(literal))
+            }
+            Expressions::Group(group) => {
+                self.compile_expression(*group.expr)
+            }
+            Expressions::UnaryExpression(unary) => {
+                let line = unary.line_number();
+                let dist = self.registers.alloc_temp();
+                let right = self.compile_expression(*unary.rhs)?;
+                let op = match unary.op {
+                    UnaryOp::Bang => Instructions::Not,
+                    UnaryOp::Minus => Instructions::Neg,
+                };
+                self.emit(op, dist, right, 0, line);
+                self.registers.free_temp();
+                Ok(dist)
+            }
+            Expressions::BinaryExpression(binary) => {
+                let line = binary.line_number();
+                let dist = self.registers.alloc_temp();
+                let left = self.compile_expression(*binary.lhs)?;
+                self.registers.alloc_temp();
+                let right = self.compile_expression(*binary.rhs)?;
+                let op = match binary.op {
+                    BinaryOp::Plus => Instructions::Add,
+                    BinaryOp::Minus => Instructions::Sub,
+                    BinaryOp::Star => Instructions::Mul,
+                    BinaryOp::Slash => Instructions::Div
+                };
+                self.emit(op, dist, left, right, line);
+                self.registers.free_temp();
+                Ok(dist)
+            }
+            Expressions::EqualityExpression(binary) => {
+                let line = binary.line_number();
+                let dist = self.registers.alloc_temp();
+                let left = self.compile_expression(*binary.lhs)?;
+                self.registers.alloc_temp();
+                let right = self.compile_expression(*binary.rhs)?;
+                let op = match binary.op {
+                    EqualityOp::EqualEqual => Instructions::Eq,
+                    EqualityOp::BangEqual => Instructions::Neq,
+                };
+                self.emit(op, dist, left, right, line);
+                self.registers.free_temp();
+                Ok(dist)
+            }
+            Expressions::RelationalExpression(binary) => {
+                let line = binary.line_number();
+                let dist = self.registers.alloc_temp();
+                let left = self.compile_expression(*binary.lhs)?;
+                self.registers.alloc_temp();
+                let right = self.compile_expression(*binary.rhs)?;
+                let op = match binary.op {
+                    RelationalOp::Less => Instructions::Lt,
+                    RelationalOp::LessEqual => Instructions::Lte,
+                    RelationalOp::Greater => Instructions::Gt,
+                    RelationalOp::GreaterEqual => Instructions::Gte,
+                };
+                self.emit(op, dist, left, right, line);
+                self.registers.free_temp();
+                Ok(dist)
             }
             _ => Err(ParserError {
                 error: ParserErrorDetails::Unimplemented,
