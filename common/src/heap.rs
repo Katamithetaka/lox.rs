@@ -1,11 +1,22 @@
-use crate::error::EvaluateError;
+use crate::{chunk::Chunk, error::EvaluateError, value::FunctionKind};
 
+#[derive(Debug, Clone, Copy)]
 pub struct ObjectId(pub u32);
 
 
 pub type LoxString = String;
-pub type Function = ();
-pub type Closure = ();
+pub struct Function {
+    pub name: ObjectId,
+    pub args_count: u8,
+    pub upvalue_count: u8,
+    pub chunk: Chunk,
+    pub kind: FunctionKind,
+}
+pub struct Closure {
+    pub function: ObjectId,
+    pub upvalues: Vec<ObjectId>
+}
+
 pub type Class = ();
 pub type Instance = ();
 pub type BoundMethod = ();
@@ -51,6 +62,23 @@ impl Heap {
     pub fn get_string(&self, id: ObjectId) -> Result<&LoxString, EvaluateError> {
         match self.get(id) {
             Object::String(s) => Some(s),
+            _ => None
+        }.ok_or_else(|| EvaluateError::InvalidHeapType)
+    }
+
+    #[inline]
+    pub fn get_function(&self, id: ObjectId) -> Result<&Function, EvaluateError> {
+        match self.get(id) {
+            Object::Function(s) => Some(s),
+            _ => None
+        }.ok_or_else(|| EvaluateError::InvalidHeapType)
+    }
+
+
+    #[inline]
+    pub fn get_closure(&self, id: ObjectId) -> Result<&Closure, EvaluateError> {
+        match self.get(id) {
+            Object::Closure(s) => Some(s),
             _ => None
         }.ok_or_else(|| EvaluateError::InvalidHeapType)
     }

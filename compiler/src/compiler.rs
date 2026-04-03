@@ -1,7 +1,7 @@
-use ast_parser::{expressions::{Expressions, LineNumber, prelude::{BinaryOp, EqualityOp, Literal, LogicalOp, RelationalOp, UnaryOp}}, scanner::TokenValue, statements::Statements};
-use common::{chunk::Chunk, error::{ParserError, ParserErrorDetails}, heap::{Heap, Object}, instructions::{Instructions, encode, encode_w16, encode_w24}, keywords::Keyword, line_type, tokens::TokenKind, value::{FunctionKind, Value}};
+use ast_parser::{expressions::{Expressions, LineNumber, prelude::{BinaryOp, EqualityOp, Identifier, Literal, RelationalOp, UnaryOp}}, scanner::TokenValue, statements::{self, Statements}};
+use common::{chunk::Chunk, error::{EvaluateError, ParserError, ParserErrorDetails, ProgramError}, heap::{Heap, Object}, instructions::{Instructions, encode, encode_w16, encode_w24}, keywords::Keyword, line_type, tokens::TokenKind, value::{FunctionKind, Value}};
 
-use crate::register_allocator::RegisterAllocator;
+use crate::{global_table::GlobalTable, register_allocator::RegisterAllocator};
 
 pub struct Compiler<'src> {
     // Output
@@ -10,8 +10,11 @@ pub struct Compiler<'src> {
     // Source
     source: &'src str,
 
+    // Globals
+    global_table: *mut GlobalTable,
+
     // Scope
-    locals: Vec<Local<'src>>,
+    locals: Vec<Local>,
     scope_depth: u32,
 
     // Register allocation
@@ -29,10 +32,12 @@ pub struct Compiler<'src> {
     pub heap: *mut Heap,
 }
 
-pub struct Local<'src> {
-    pub name: &'src str,
+#[derive(Clone)]
+pub struct Local {
+    pub name: String,
     pub depth: u32,
     pub register: u8,
+    pub is_declared: bool,
     pub is_captured: bool,  // needs CLOSE_UPVALUE on scope exit
 }
 
@@ -42,13 +47,18 @@ pub struct UpvalueDesc {
 }
 
 pub enum ResolvedVar {
-    Local(u8),    // register index
+    Local(Local),    // register index
     Upvalue(u8),  // upvalue slot index
-    Global(u8),   // constant pool index of the name string
+    Global(Option<u8>),   // constant pool index of the name string
+}
+
+pub enum DeclaredVariable {
+    Local(Local),
+    Global(u8),
 }
 
 impl<'src> Compiler<'src> {
-    pub fn new(source: &'src str, name: &'src str, heap: *mut Heap) -> Self {
+    pub fn new(source: &'src str, name: &'src str, heap: *mut Heap, global_table: *mut GlobalTable) -> Self {
         Self {
             chunk: Chunk::new(),
             source,
@@ -60,6 +70,7 @@ impl<'src> Compiler<'src> {
             name,
             kind: FunctionKind::Function,
             heap,
+            global_table,
         }
     }
 
@@ -74,7 +85,8 @@ impl<'src> Compiler<'src> {
             enclosing: Some(parent as *mut _),
             name,
             kind,
-            heap: parent.heap
+            heap: parent.heap,
+            global_table: parent.global_table,
         }
     }
 
@@ -127,7 +139,7 @@ impl<'src> Compiler<'src> {
 
     pub fn resolve_variable(&mut self, name: &str) -> ResolvedVar {
         if let Some(local) = self.locals.iter().rfind(|l| l.name == name) {
-            return ResolvedVar::Local(local.register);
+            return ResolvedVar::Local(local.clone());
         }
 
         if let Some(enclosing) = self.enclosing {
@@ -136,10 +148,10 @@ impl<'src> Compiler<'src> {
                 ResolvedVar::Local(reg) => {
                     unsafe { &mut *enclosing }
                         .locals.iter_mut()
-                        .find(|l| l.register == reg)
+                        .find(|l| l.register == reg.register)
                         .unwrap()
                         .is_captured = true;
-                    ResolvedVar::Upvalue(self.add_upvalue(reg, true))
+                    ResolvedVar::Upvalue(self.add_upvalue(reg.register, true))
                 }
                 ResolvedVar::Upvalue(idx) => {
                     ResolvedVar::Upvalue(self.add_upvalue(idx, false))
@@ -148,9 +160,7 @@ impl<'src> Compiler<'src> {
             };
         }
 
-        let object_id = self.heap().alloc(Object::String(name.to_string()));
-        // 3. Must be a global
-        ResolvedVar::Global(self.chunk.add_constant(Value::string(object_id)))
+        ResolvedVar::Global(Some(self.global_table().declare(name)))
     }
 
     fn add_upvalue(&mut self, index: u8, is_local: bool) -> u8 {
@@ -165,7 +175,34 @@ impl<'src> Compiler<'src> {
         i
     }
 
-    pub fn compile_literal(&mut self, literal: Literal) -> u8 {
+    pub fn load_value(&mut self, value: Value, line: line_type) -> u8 {
+        let dist = self.registers.alloc_temp();
+        if value.is_bool() {
+            let v = if value.as_bool_unchecked() { 1 } else { 0 };
+            self.emit(Instructions::LoadBool, dist, v, 0, line);
+        }
+        else if value.is_number() {
+            let n = value.as_number_unchecked();
+            if n == (n as i16) as f64 {
+                self.emit_w16(Instructions::LoadInt, dist, i16::cast_unsigned(n as i16), line);
+            }
+            else {
+                let constant = self.chunk.add_constant(Value::number(n));
+                self.emit(Instructions::LoadConst, dist, constant, 0, line);
+            }
+        }
+
+        else {
+            let constant = self.chunk.add_constant(value);
+            self.emit(Instructions::LoadConst, dist, constant, 0, line);
+        }
+
+        self.registers.free_temp();
+
+        dist
+    }
+
+    pub fn compile_literal(&mut self, literal: &Literal) -> u8 {
         let line = literal.line_number();
         let dist = self.registers.alloc_temp();
         {
@@ -204,18 +241,43 @@ impl<'src> Compiler<'src> {
         return dist;
     }
 
-    pub fn compile_expression<'a>(&mut self, expression: Expressions<'a>) -> Result<u8, ParserError> {
+    pub fn compile_expression<'a>(&mut self, expression: &Expressions<'a>) -> Result<u8, ProgramError> {
         match expression {
             Expressions::Literal(literal) => {
                 Ok(self.compile_literal(literal))
             }
             Expressions::Group(group) => {
-                self.compile_expression(*group.expr)
+                self.compile_expression(&group.expr)
+            }
+            Expressions::Identifier(identifier) => {
+                match self.resolve_variable(&identifier.token) {
+                    ResolvedVar::Local(local) => {
+                        if !local.is_declared {
+                            return Err(ParserError { error: ParserErrorDetails::InvalidAssignementTarget, line: identifier.line_number() })?
+                        };
+
+                        return Ok(local.register)
+                    },
+                    ResolvedVar::Upvalue(upvalue) => {
+                        let dst = self.registers.alloc_temp();
+                        self.emit(Instructions::GetUpvalue, dst, upvalue, 0, identifier.line_number());
+                        self.registers.free_temp();
+                        return Ok(dst)
+                    },
+                    ResolvedVar::Global(global) => {
+                        let global = global.ok_or_else(|| EvaluateError::UndefinedVariable)?;
+
+                        let dst = self.registers.alloc_temp();
+                        self.emit(Instructions::GetGlobal, dst, global, 0, identifier.line_number());
+                        self.registers.free_temp();
+                        return Ok(dst)
+                    },
+                }
             }
             Expressions::UnaryExpression(unary) => {
                 let line = unary.line_number();
                 let dist = self.registers.alloc_temp();
-                let right = self.compile_expression(*unary.rhs)?;
+                let right = self.compile_expression(&unary.rhs)?;
                 let op = match unary.op {
                     UnaryOp::Bang => Instructions::Not,
                     UnaryOp::Minus => Instructions::Neg,
@@ -227,9 +289,9 @@ impl<'src> Compiler<'src> {
             Expressions::BinaryExpression(binary) => {
                 let line = binary.line_number();
                 let dist = self.registers.alloc_temp();
-                let left = self.compile_expression(*binary.lhs)?;
+                let left = self.compile_expression(&binary.lhs)?;
                 self.registers.alloc_temp();
-                let right = self.compile_expression(*binary.rhs)?;
+                let right = self.compile_expression(&binary.rhs)?;
                 let op = match binary.op {
                     BinaryOp::Plus => Instructions::Add,
                     BinaryOp::Minus => Instructions::Sub,
@@ -243,9 +305,9 @@ impl<'src> Compiler<'src> {
             Expressions::EqualityExpression(binary) => {
                 let line = binary.line_number();
                 let dist = self.registers.alloc_temp();
-                let left = self.compile_expression(*binary.lhs)?;
+                let left = self.compile_expression(&binary.lhs)?;
                 self.registers.alloc_temp();
-                let right = self.compile_expression(*binary.rhs)?;
+                let right = self.compile_expression(&binary.rhs)?;
                 let op = match binary.op {
                     EqualityOp::EqualEqual => Instructions::Eq,
                     EqualityOp::BangEqual => Instructions::Neq,
@@ -257,9 +319,9 @@ impl<'src> Compiler<'src> {
             Expressions::RelationalExpression(binary) => {
                 let line = binary.line_number();
                 let dist = self.registers.alloc_temp();
-                let left = self.compile_expression(*binary.lhs)?;
+                let left = self.compile_expression(&binary.lhs)?;
                 self.registers.alloc_temp();
-                let right = self.compile_expression(*binary.rhs)?;
+                let right = self.compile_expression(&binary.rhs)?;
                 let op = match binary.op {
                     RelationalOp::Less => Instructions::Lt,
                     RelationalOp::LessEqual => Instructions::Lte,
@@ -270,33 +332,187 @@ impl<'src> Compiler<'src> {
                 self.registers.free_temp();
                 Ok(dist)
             }
+            Expressions::AssignmentExpression(binary) => {
+                let line = binary.line_number();
+                self.registers.alloc_temp();
+                let right = self.compile_expression(&binary.rhs)?;
+                self.registers.free_temp();
+                self.set_variable(&binary.lhs.token, right, line)
+            },
             _ => Err(ParserError {
                 error: ParserErrorDetails::Unimplemented,
                 line: expression.line_number(),
-            })
+            })?
         }
     }
 
-    pub fn compiler_print<'a>(&mut self, expression: Expressions<'a>) -> Result<(), ParserError> {
+    pub fn compiler_print<'a>(&mut self, expression: &Expressions<'a>) -> Result<(), ProgramError> {
         let line_number = expression.line_number();
         let register = self.compile_expression(expression)?;
         self.emit(Instructions::Print, register, 0, 0, line_number);
         Ok(())
     }
 
-    pub fn compile_statement<'a>(&mut self, statements: Statements<'a>) -> Result<(), ParserError> {
+
+    pub fn collect_globals(stmts: &[Statements], table: &mut GlobalTable) {
+
+        for stmt in stmts {
+            match stmt {
+                Statements::DeclareStatement(v) => table.declare(&v.ident.token),
+                Statements::FunctionDeclareStatement(f) => table.declare(&f.ident.token),
+                Statements::ClassDeclareStatement(c) => table.declare(&c.ident.token),
+                _ => 0
+            };
+        };
+    }
+
+    fn collect_locals(&mut self, stmts: &[Statements]) -> Result<usize, ProgramError> {
+        let create_local = |this: &mut Self, variable_name: String, line: line_type| -> Result<Local, ProgramError> {
+            if this.locals.iter().find(|c| c.depth == this.scope_depth && this.name == &variable_name).is_some() {
+                Err(ParserError {
+                    error: ParserErrorDetails::VariableRedeclaration,
+                    line: line,
+                })?
+            }
+
+            let local = this.registers.alloc_local();
+            Ok(Local { name: variable_name.to_string(), depth: this.scope_depth, register: local, is_declared: false, is_captured: false })
+        };
+
+        return stmts.iter().map(|stmt| match stmt {
+                Statements::DeclareStatement(v) => {
+                    let local = create_local(self, v.ident.token.to_string(), v.ident.line)?;
+                    self.locals.push(local);
+
+                    Ok(1)
+                },
+                Statements::FunctionDeclareStatement(f) => {
+                    let mut local = create_local(self, f.ident.token.to_string(), f.ident.line)?;
+                    local.is_declared = true; // sets this as usable because functions are callable before they're formally declared.
+                    self.locals.push(local);
+
+                    Ok(1)
+                },
+                Statements::ClassDeclareStatement(c) => {
+                    let local = create_local(self, c.ident.token.to_string(), c.ident.line)?;
+                    self.locals.push(local);
+
+
+                    Ok(1)
+                },
+                _ => Ok(0)
+            }).sum();
+    }
+
+    fn global_table(&mut self) -> &mut GlobalTable {
+        unsafe { &mut *self.global_table }
+    }
+
+    fn create_variable(&mut self, variable_name: &str) -> DeclaredVariable {
+        if self.scope_depth == 0 {
+            return DeclaredVariable::Global(self.global_table().resolve(variable_name).unwrap())
+        }
+        else {
+            eprintln!("creating variable {} for scope {}", variable_name, self.scope_depth);
+            let local = self.locals.iter().find(|c| &c.name == variable_name && c.depth == self.scope_depth);
+            return DeclaredVariable::Local(local.cloned().expect("Locals should be pre-declared per scope!"));
+        }
+    }
+
+    fn set_variable(&mut self, variable_name: &str, r: u8, line: line_type) -> Result<u8, ProgramError> {
+        match self.resolve_variable(&variable_name) {
+            ResolvedVar::Local(local) => {
+                if !local.is_declared {
+                    return Err(ParserError { error: ParserErrorDetails::InvalidAssignementTarget, line: line })?
+                };
+
+                self.emit(Instructions::Move, local.register, r, 0, line);
+            },
+            ResolvedVar::Upvalue(upvalue) => {
+                self.emit(Instructions::SetUpvalue, upvalue, r, 0, line);
+            }
+            ResolvedVar::Global(global) => {
+                let global = global.ok_or_else(|| EvaluateError::UndefinedVariable)?;
+                self.emit(Instructions::SetGlobal, global, r, 0, line);
+            },
+        };
+        return Ok(r);
+    }
+
+    fn init_variable(&mut self, variable: DeclaredVariable, register: u8, line: line_type) {
+        match variable {
+            DeclaredVariable::Local(local) => {
+                eprintln!("init variable {} for scope {}", local.name, self.scope_depth);
+
+                self.locals.iter_mut().rfind(|c| c.name == local.name && c.depth == local.depth).expect("Init a local that wasn't declared? (unreachable)").is_declared = true;
+                self.emit(Instructions::Move, local.register, register, 0, line);
+            },
+            DeclaredVariable::Global(global) => {
+                self.emit(Instructions::DefGlobal, global, register, 0, line);
+            },
+        }
+    }
+
+    fn end_scope(&mut self, line: line_type) {
+        // Walk locals backwards, pop everything from current scope
+        while let Some(local) = self.locals.last() {
+            if local.depth < self.scope_depth {
+                break;
+            }
+            let local = self.locals.pop().unwrap();
+            if local.is_captured {
+                self.emit(Instructions::CloseUpvalue, local.register, 0, 0, line);
+            }
+            self.registers.free_local();
+        }
+        self.scope_depth -= 1;
+    }
+
+
+    pub fn compile_statement<'a>(&mut self, statements: &Statements<'a>) -> Result<(), ProgramError> {
         match statements {
             Statements::PrintStatement(print_statement) => {
-                self.compiler_print(print_statement.expr)
+                self.compiler_print(&print_statement.expr)
             },
             Statements::ExprStatement(expr_statement) => {
-                self.compile_expression(expr_statement.expr)?;
+                self.compile_expression(&expr_statement.expr)?;
+                Ok(())
+            },
+            Statements::DeclareStatement(declare_statement) => {
+
+                let line = declare_statement.ident.line_number();
+
+                let variable = self.create_variable(&declare_statement.ident.token);
+                let r = if let Some(expression) = &declare_statement.expr {
+                    let r = self.compile_expression(expression)?;
+                    r
+                }
+                else {
+                    self.load_value(Value::null(), line)
+                };
+
+                self.init_variable(variable, r, line);
+                Ok(())
+            },
+            Statements::BlockStatement(block_statement) => {
+                self.scope_depth += 1;
+                let _locals_count = self.collect_locals(&block_statement.statements)?;
+
+                self.compile_statements(&block_statement.statements)?;
+                self.end_scope(block_statement.end_line);
                 Ok(())
             }
             _ => Err(ParserError {
                 error: ParserErrorDetails::Unimplemented,
                 line: 0,
-            })
+            })?
         }
+    }
+
+    pub fn compile_statements(&mut self, statements: &[Statements<'_>]) -> Result<(), ProgramError> {
+        for instruction in statements {
+            self.compile_statement(instruction)?
+        }
+        Ok(())
     }
 }

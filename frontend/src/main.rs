@@ -6,9 +6,9 @@ use ast_parser::{
     scanner::{Token, tokenize}, statements::{Statements, prelude::ExprStatement},
 };
 use clap::{Parser, Subcommand};
-use common::{chunk::Chunk, error::{ProgramError, ScanningError}, heap::{Heap, Upvalue}, instructions::Instructions};
-use compiler::compiler::{Compiler, UpvalueDesc};
-use evaluator::vm::Vm;
+use common::{chunk::Chunk, error::{ProgramError, ScanningError}, heap::{Heap}, instructions::Instructions};
+use compiler::{compiler::{Compiler, UpvalueDesc}, global_table::GlobalTable};
+use evaluator::{debug_printer::dissassemble, vm::Vm};
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
@@ -52,13 +52,14 @@ fn parse_expression<'a, 'b>(tokens: &'a [Token<'b>]) -> Result<EvaluateExpr<'a>,
     Ok(v)
 }
 
-fn compile_expression<'a, 'b, 'c>(source: &'a str, name: &'a str, heap: &'c mut Heap, expression: EvaluateExpr) -> Result<Chunk, ProgramError> {
+fn compile_expression<'a, 'b, 'c, 'd>(source: &'a str, name: &'a str, heap: &'c mut Heap, global_table: &'d mut GlobalTable, expression: EvaluateExpr) -> Result<Chunk, ProgramError> {
 
-    let mut compiler = Compiler::new(source, name, heap);
+
+    let mut compiler = Compiler::new(source, name, heap, global_table);
 
     match expression {
-        Either::Left(e) => compiler.compiler_print(e)?,
-        Either::Right(e) => compiler.compiler_print(e.expr)?,
+        Either::Left(e) => compiler.compiler_print(&e)?,
+        Either::Right(e) => compiler.compiler_print(&e.expr)?,
     };
 
     compiler.emit(Instructions::Return, 0, 0, 0, 900);
@@ -66,8 +67,11 @@ fn compile_expression<'a, 'b, 'c>(source: &'a str, name: &'a str, heap: &'c mut 
     Ok(compiler.finish().0)
 }
 
-fn evaluate_expression(code: Chunk, heap: Heap) -> Result<(), ProgramError> {
-    let mut vm = Vm::new(heap);
+fn evaluate_expression(code: Chunk, heap: Heap, global_table: GlobalTable) -> Result<(), ProgramError> {
+    dissassemble(&code, "code");
+    eprintln!("");
+
+    let mut vm = Vm::new(heap, global_table.len());
 
     vm.run(code)?;
 
@@ -80,25 +84,32 @@ fn parse_statements<'a, 'b>(tokens: &'a [Token<'b>]) -> Result<Vec<Statements<'a
     Ok(statements)
 }
 
-fn compile_statements<'a, 'b, 'c>(source: &'a str, name: &'a str, heap: &'c mut Heap, statements: Vec<Statements<'a>>) -> Result<(Chunk, Vec<UpvalueDesc>), ProgramError> {
+fn compile_statements<'a, 'b, 'c, 'd>(source: &'a str, name: &'a str, heap: &'c mut Heap, global_table: &'d mut GlobalTable, statements: Vec<Statements<'a>>) -> Result<(Chunk, Vec<UpvalueDesc>), ProgramError> {
+    Compiler::collect_globals(&statements, global_table);
+    let mut compiler = Compiler::new(source, name, heap, global_table);
 
-    let mut compiler = Compiler::new(source, name, heap);
-
-    for instruction in statements {
-        compiler.compile_statement(instruction)?
-    }
+    compiler.compile_statements(&statements)?;
 
     compiler.emit(Instructions::Return, 0, 0, 0, 900);
 
     Ok(compiler.finish())
 }
 
-fn run_statements(code: Chunk, _: Vec<UpvalueDesc>, heap: Heap) -> Result<(), ProgramError>  {
-    let mut vm = Vm::new(heap);
+fn run_statements(code: Chunk, _: Vec<UpvalueDesc>, heap: Heap, global_table: GlobalTable) -> Result<(), ProgramError>  {
+    dissassemble(&code, "code");
+    eprintln!("");
+    let mut vm = Vm::new(heap, global_table.len());
 
     vm.run(code)?;
 
     Ok(())
+}
+
+fn create_global_table(_heap: &mut Heap) -> GlobalTable {
+    let global_table = GlobalTable::new();
+
+
+    global_table
 }
 
 
@@ -140,18 +151,21 @@ pub fn execute_command(command: Cli) -> Result<(), ProgramError> {
         Commands::Evaluate { file_path } => {
             let file_contents = fs::read_to_string(file_path)?;
             let mut heap = Heap::new();
+            let mut global_table = create_global_table(&mut heap);
             let tokens = tokens(&file_contents)?;
             let v = parse_expression(&tokens)?;
-            let compiled = compile_expression(&file_contents, "expression", &mut heap, v)?;
-            evaluate_expression(compiled, heap)?;
+            let compiled = compile_expression(&file_contents, "expression", &mut heap, &mut global_table, v)?;
+            evaluate_expression(compiled, heap, global_table)?;
         }
         Commands::Run { file_path } => {
             let file_contents = fs::read_to_string(file_path)?;
             let mut heap = Heap::new();
+            let mut global_table = create_global_table(&mut heap);
+
             let tokens = tokens(&file_contents)?;
             let v = parse_statements(&tokens)?;
-            let compiled = compile_statements(&file_contents, "statements", &mut heap, v)?;
-            run_statements(compiled.0, compiled.1, heap)?;
+            let compiled = compile_statements(&file_contents, "statements", &mut heap, &mut global_table, v)?;
+            run_statements(compiled.0, compiled.1, heap, global_table)?;
         }
     }
     Ok(())
@@ -163,6 +177,11 @@ fn main() -> ExitCode {
     let command = Cli::parse();
     match execute_command(command) {
         Ok(_) => ExitCode::SUCCESS,
-        Err(e) => e.report(),
+        Err(e) => {
+            eprint!("{e} ");
+            let exit_code = e.report();
+            eprintln!("({exit_code:?}");
+            exit_code
+        },
     }
 }

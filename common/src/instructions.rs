@@ -2,7 +2,8 @@
 #[repr(u8)]
 #[derive(strum::FromRepr, Debug)]
 pub enum Instructions {
-    LoadConst = 0,
+    NOP = 0,
+    LoadConst,
     LoadBool,
     LoadNil,
     LoadInt,

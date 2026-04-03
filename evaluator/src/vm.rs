@@ -1,24 +1,29 @@
-use std::array;
+use std::{array, mem::MaybeUninit};
 
-use arrayvec::ArrayVec;
-use common::{chunk::Chunk, error::EvaluateError, heap::{Heap, Object, ObjectId}, instructions::{Instructions, get_w16, get_w24, unpack_instruction}, value::Value};
+use common::{
+    chunk::Chunk,
+    error::EvaluateError,
+    heap::{Closure, Function, Heap, Object, ObjectId},
+    instructions::{Instructions, get_w16, unpack_instruction},
+    value::{FunctionKind, Value},
+};
+
+use crate::debug_printer::format_instruction;
 
 const MAX_FRAMES: usize = 256;
 const STACK_SIZE: usize = 256 * MAX_FRAMES; // 64 frames * 256 registers
-
+const DEBUG_PRINT_INSTRUCTION: bool = false;
 
 pub struct CallFrame {
-    pub closure: ObjectId,     // 4 — for upvalue access
-    pub function: ObjectId,    // 4 — for chunk access
-    pub ip: u32,               // 4 — saved on call, restored on return
-    pub base: u32,             // 4 — register base in value stack
-    pub is_constructor: bool,  // 1
-    pub args_count: u8,        // 1
-                               // 2 pad
-                               // total: 20 bytes
+    pub closure: ObjectId,    // 4 — for upvalue access
+    pub function: ObjectId,   // 4 — for chunk access
+    pub ip: u32,              // 4 — saved on call, restored on return
+    pub base: u32,            // 4 — register base in value stack
+    pub call_dst: u8,         // 1 - where to put the return value in the caller
+    pub is_constructor: bool, // 1
+    pub args_count: u8,       // 1
+                              // total: 20 bytes
 }
-
-
 
 pub struct Vm {
     // Call stack — fixed size, no allocation after startup
@@ -26,10 +31,9 @@ pub struct Vm {
 
     // Value stack — flat array, registers are offsets into this
     stack: Box<[Value; STACK_SIZE]>,
-    stack_top: usize,
 
     // Global variables
-    globals: Vec<Value>,
+    globals: Box<[Option<Value>]>,
 
     // Open upvalues — sorted by stack slot, closed on scope exit
     open_upvalues: Vec<ObjectId>,
@@ -39,153 +43,232 @@ pub struct Vm {
 }
 
 impl Vm {
-    pub fn new(heap: Heap) -> Vm {
+    pub fn new(heap: Heap, globals_count: usize) -> Vm {
         Vm {
             heap,
             frames: Vec::with_capacity(MAX_FRAMES),
             stack: Box::new(array::from_fn(|_| Value::null())),
-            stack_top: 1,
-            globals: Vec::new(),
+            globals: vec![None; globals_count].into_boxed_slice(),
             open_upvalues: Vec::new(),
         }
     }
 
+    #[allow(unused_mut, unused)]
     pub fn run(&mut self, chunk: Chunk) -> Result<(), EvaluateError> {
+        let func_name = self.heap.alloc(Object::String("<script>".to_string()));
+        let func_id = self.heap.alloc(Object::Function(Function {
+            name: func_name,
+            args_count: 0,
+            upvalue_count: 0,
+            chunk,
+            kind: FunctionKind::Function,
+        }));
+
+
+        let closure_id = self.heap.alloc(Object::Closure(Closure {
+            function: func_id,
+            upvalues: vec![],
+        }));
+
+        self.frames.push(CallFrame {
+            closure: closure_id,
+            function: func_id,
+            ip: 0,
+            base: 0,
+            call_dst: 0,
+            is_constructor: false,
+            args_count: 0,
+        });
+
         // Hot state — lives in registers for the duration of the loop
-         let mut ip: usize = 0;
-         let mut base: usize = 0;
-         let mut code: *const u32 = chunk.code.as_ptr();
-         let mut constants: *const Value = chunk.constants.as_ptr();
+        let mut ip: usize = 0;
+        let mut base: usize = 0;
+        let mut code: *const u32;
+        let mut constants: *const Value;
 
-         macro_rules! load_frame {($frame: ident, $chunk: ident) => {
-             ip        = $frame.ip;
-             base      = $frame.base;
-             code      = $chunk.code.as_ptr();
-             constants = $chunk.constants.as_ptr();
-         }}
+        macro_rules! load_frame {
+            () => {
+                let frame = self.frames.last().unwrap();
+                let func = self
+                    .heap
+                    .get_function(self.heap.get_closure(frame.closure)?.function)?;
+                ip = frame.ip as usize;
+                base = frame.base as usize;
+                code = func.chunk.code.as_ptr();
+                constants = func.chunk.constants.as_ptr();
+            };
+        }
 
-         macro_rules! save_frame {() => {
-             self.frames.last_mut().unwrap().ip = ip as u32;
-         }}
+        macro_rules! save_frame {
+            () => {
+                self.frames.last_mut().unwrap().ip = ip as u32;
+            };
+        }
 
-         macro_rules! fetch {() => {{
-             let i = unsafe { *code.add(ip) };
-             ip += 1;
-             i
-         }}}
+        macro_rules! fetch {
+            () => {{
+                let i = unsafe { *code.add(ip) };
+                ip += 1;
+                i
+            }};
+        }
 
-         macro_rules! reg {($r:expr) => {
-             self.stack[base + $r as usize]
-         }}
+        macro_rules! reg {
+            ($r:expr) => {
+                self.stack[base + $r as usize]
+            };
+        }
 
-         macro_rules! constant {($i:expr) => {
-             unsafe { *constants.add($i as usize) }
-         }}
+        macro_rules! constant {
+            ($i:expr) => {
+                unsafe { *constants.add($i as usize) }
+            };
+        }
 
-         loop {
-             let instruction = fetch!();
-             match unpack_instruction(instruction) {
+        macro_rules! global {
+            ($r:expr) => {
+                self.globals[$r as usize]
+            };
+        }
+
+        macro_rules! global_ref {
+            ($r:expr) => {
+                *global!($r).as_mut().ok_or_else(|| EvaluateError::UndefinedVariable)?
+            };
+        }
+
+        load_frame!();
+        loop {
+            let instruction = fetch!();
+            if DEBUG_PRINT_INSTRUCTION {
+                eprintln!("{}", format_instruction(instruction))
+            }
+            match unpack_instruction(instruction) {
+                // Loads
+                (Instructions::LoadConst, dst, bx, _) => {
+                    reg!(dst) = constant!(bx);
+                }
+
+                (Instructions::LoadNil, dst, count, _) => {
+                    for i in 0..count as usize {
+                        self.stack[base + dst as usize + i] = Value::null();
+                    }
+                }
+
+                (Instructions::LoadBool, dst, b, _) => {
+                    reg!(dst) = Value::bool(b != 0);
+                }
+
+                (Instructions::LoadInt, _, _, _) => {
+                    let (_, dst, v) = get_w16(instruction);
+                    let v = v.cast_signed();
+                    reg!(dst) = Value::number(v as f64);
+                }
+
+                // Move
+                (Instructions::Move, dst, src, _) => reg!(dst) = reg!(src),
+
+                // Arithmetic
+                (Instructions::Neg, dst, src, _) => {
+                    reg!(dst) = Value::number(-reg!(src).as_number()?)
+                }
+
+                (Instructions::Not, dst, src, _) => reg!(dst) = Value::bool(reg!(src).is_falsy()),
+
+                (Instructions::Add, dst, lhs, rhs) => {
+                    let lhs = reg!(lhs);
+                    let rhs = reg!(rhs);
+                    if lhs.is_number() && rhs.is_number() {
+                        reg!(dst) =
+                            Value::number(lhs.as_number_unchecked() + rhs.as_number_unchecked())
+                    } else if lhs.is_string() && rhs.is_string() {
+                        let lhs = self.heap.get_string(lhs.unwrap_gc())?;
+                        let rhs = self.heap.get_string(rhs.unwrap_gc())?;
+
+                        let s = self.heap.alloc(Object::String(format!("{}{}", lhs, rhs)));
+                        reg!(dst) = Value::string(s);
+                    } else {
+                        Err(lhs.invalid_value_type())?
+                    }
+                }
+
+                (Instructions::Sub, dst, lhs, rhs) => {
+                    reg!(dst) = Value::number(reg!(lhs).as_number()? - reg!(rhs).as_number()?)
+                }
+
+                (Instructions::Mul, dst, lhs, rhs) => {
+                    reg!(dst) = Value::number(reg!(lhs).as_number()? * reg!(rhs).as_number()?)
+                }
+                (Instructions::Div, dst, lhs, rhs) => {
+                    reg!(dst) = Value::number(reg!(lhs).as_number()? / reg!(rhs).as_number()?)
+                }
+
+                // Comp
+                (Instructions::Lt, dst, lhs, rhs) => {
+                    reg!(dst) = Value::bool(reg!(lhs).as_number()? < reg!(rhs).as_number()?)
+                }
+                (Instructions::Gt, dst, lhs, rhs) => {
+                    reg!(dst) = Value::bool(reg!(lhs).as_number()? > reg!(rhs).as_number()?)
+                }
+                (Instructions::Lte, dst, lhs, rhs) => {
+                    reg!(dst) = Value::bool(reg!(lhs).as_number()? <= reg!(rhs).as_number()?)
+                }
+                (Instructions::Gte, dst, lhs, rhs) => {
+                    reg!(dst) = Value::bool(reg!(lhs).as_number()? >= reg!(rhs).as_number()?)
+                }
+
+                (Instructions::Eq, dst, lhs, rhs) => {
+                    reg!(dst) = Value::bool(reg!(lhs).equals(reg!(rhs), &self.heap))
+                }
+                (Instructions::Neq, dst, lhs, rhs) => {
+                    reg!(dst) = Value::bool(!(reg!(lhs).equals(reg!(rhs), &self.heap)))
+                }
+
+                // Global
+
+                (Instructions::DefGlobal, global_index, r, ..) => global!(global_index) = Some(reg!(r)),
+
+                (Instructions::SetGlobal, global_index, r, _) => global_ref!(global_index) = reg!(r),
+
+                (Instructions::GetGlobal, dist, global, _) => reg!(dist) = global_ref!(global),
 
 
-                 // Loads
-                 (Instructions::LoadConst, dst, bx, _) => {
-                     reg!(dst) = constant!(bx);
-                 }
+                // Call
+                (Instructions::Return, src, _, _) => {
+                    let result = reg!(src);
+                    let dst = self.frames.last().unwrap().call_dst;
+                    self.frames.pop();
 
-                 (Instructions::LoadNil, dst, count, _) => {
-                     for i in 0..count as usize {
-                         self.stack[base + dst as usize + i] = Value::null();
-                     }
-                 }
+                    if self.frames.is_empty() {
+                        return Ok(());
+                    }
 
-                 (Instructions::LoadBool, dst, b, _) => {
-                     reg!(dst) = Value::bool(b != 0);
-                 }
+                    load_frame!();
 
-                 (Instructions::LoadInt, _, _, _) => {
-                     let (_, dst, v) = get_w16(instruction);
-                     let v = v.cast_signed();
-                     reg!(dst) = Value::number(v as f64);
-                 }
+                    reg!(dst) = result;
+                }
 
-                 // Arithmetic
+                (Instructions::ReturnNil, ..) => {
+                    let dst = self.frames.last().unwrap().call_dst;
+                    self.frames.pop();
+                    if self.frames.is_empty() {
+                        return Ok(());
+                    }
+                    load_frame!();
+                    reg!(dst) = Value::null();
 
-                 (Instructions::Neg, dst, src, _) => {
-                     reg!(dst) = Value::number(-reg!(src).as_number()?)
-                 }
+                }
 
-                 (Instructions::Not, dst, src, _) => {
-                     reg!(dst) = Value::bool(reg!(src).is_falsy())
-                 }
+                // Misc
+                (Instructions::Print, a, _, _) => {
+                    println!("{}", reg!(a).to_string(&mut self.heap))
+                }
 
-                 (Instructions::Add, dst, lhs, rhs) => {
-                     let lhs = reg!(lhs);
-                     let rhs = reg!(rhs);
-                     if lhs.is_number() && rhs.is_number() {
-                         reg!(dst) = Value::number(lhs.as_number_unchecked() + rhs.as_number_unchecked())
-                     }
-                     else if lhs.is_string() && rhs.is_string() {
-
-                         let lhs = self.heap.get_string(lhs.unwrap_gc())?;
-                         let rhs = self.heap.get_string(rhs.unwrap_gc())?;
-
-                         let s = self.heap.alloc(Object::String(format!("{}{}", lhs, rhs)));
-                         reg!(dst) = Value::string(s);
-                     }
-                     else {
-                         Err(lhs.invalid_value_type())?
-                     }
-                 }
-
-                 (Instructions::Sub, dst, lhs, rhs) => {
-                     reg!(dst) = Value::number(reg!(lhs).as_number()? - reg!(rhs).as_number()?)
-                 }
-
-                 (Instructions::Mul, dst, lhs, rhs) => {
-                     reg!(dst) = Value::number(reg!(lhs).as_number()? * reg!(rhs).as_number()?)
-                 }
-                 (Instructions::Div, dst, lhs, rhs) => {
-                     reg!(dst) = Value::number(reg!(lhs).as_number()? / reg!(rhs).as_number()?)
-                 }
-
-                 // Comp
-                 (Instructions::Lt, dst, lhs, rhs) => {
-                     reg!(dst) = Value::bool(reg!(lhs).as_number()? < reg!(rhs).as_number()?)
-                 }
-                 (Instructions::Gt, dst, lhs, rhs) => {
-                     reg!(dst) = Value::bool(reg!(lhs).as_number()? > reg!(rhs).as_number()?)
-                 }
-                 (Instructions::Lte, dst, lhs, rhs) => {
-                     reg!(dst) = Value::bool(reg!(lhs).as_number()? <= reg!(rhs).as_number()?)
-                 }
-                 (Instructions::Gte, dst, lhs, rhs) => {
-                     reg!(dst) = Value::bool(reg!(lhs).as_number()? >= reg!(rhs).as_number()?)
-                 }
-
-                 (Instructions::Eq, dst, lhs, rhs) => {
-                     reg!(dst) = Value::bool(reg!(lhs).equals(reg!(rhs), &self.heap))
-                 }
-                 (Instructions::Neq, dst, lhs, rhs) => {
-                     reg!(dst) = Value::bool(!(reg!(lhs).equals(reg!(rhs), &self.heap)))
-                 }
-
-                 // Call
-
-                 (Instructions::Return, _, _, _) => {
-                     if self.frames.is_empty() {
-                         return Ok(());
-                     }
-                 }
-
-
-                 // Misc
-                 (Instructions::Print, a, _, _) => {
-                     println!("{}", reg!(a).to_string(&mut self.heap))
-                 }
-
-
-                 _ => unreachable!(),
-             }
-         }
+                a => {
+                    dbg!(a);
+                    unreachable!()
+                }
+            }
+        }
     }
 }

@@ -70,8 +70,7 @@ pub enum ParserErrorDetails {
     InvalidSuperUsage,
     #[error("Class cannot inherit from themselves!")]
     InvalidInheritance,
-    #[error("Undefined variable '{0}'")]
-    UndefinedVariable(String),
+
 
     #[error("Unimplemented")]
     Unimplemented
@@ -83,6 +82,8 @@ pub enum EvaluateError {
     InvalidValueType(ValueDebugType),
     #[error("Invalid heap type")]
     InvalidHeapType,
+    #[error("Undefined variable")]
+    UndefinedVariable
 }
 
 impl Termination for EvaluateError {
