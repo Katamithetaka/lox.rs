@@ -22,6 +22,8 @@ pub enum Commands {
     Evaluate { file_path: OsString },
 }
 
+static mut DEBUG_ERROR: bool = false;
+
 pub enum Either<L, R> {
     Left(L),
     Right(R)
@@ -53,7 +55,7 @@ fn parse_expression<'a, 'b>(tokens: &'a [Token<'b>]) -> Result<EvaluateExpr<'a>,
 }
 
 fn compile_expression<'a, 'b, 'c, 'd>(source: &'a str, name: &'a str, heap: &'c mut Heap, global_table: &'d mut GlobalTable, expression: EvaluateExpr) -> Result<Chunk, ProgramError> {
-
+    unsafe { DEBUG_ERROR = true };
 
     let mut compiler = Compiler::new(source, name, heap, global_table);
 
@@ -85,6 +87,8 @@ fn parse_statements<'a, 'b>(tokens: &'a [Token<'b>]) -> Result<Vec<Statements<'a
 }
 
 fn compile_statements<'a, 'b, 'c, 'd>(source: &'a str, name: &'a str, heap: &'c mut Heap, global_table: &'d mut GlobalTable, statements: Vec<Statements<'a>>) -> Result<(Chunk, Vec<UpvalueDesc>), ProgramError> {
+    unsafe { DEBUG_ERROR = true };
+
     Compiler::collect_globals(&statements, global_table);
     let mut compiler = Compiler::new(source, name, heap, global_table);
 
@@ -171,6 +175,7 @@ pub fn execute_command(command: Cli) -> Result<(), ProgramError> {
     Ok(())
 }
 
+
 fn main() -> ExitCode {
     // You can use print statements as follows for debugging, they'll be visible when running tests.
 
@@ -178,7 +183,13 @@ fn main() -> ExitCode {
     match execute_command(command) {
         Ok(_) => ExitCode::SUCCESS,
         Err(e) => {
+            if unsafe { DEBUG_ERROR } {
+                eprint!("{e} ");
+            }
             let exit_code = e.report();
+            if unsafe { DEBUG_ERROR } {
+                eprintln!("({exit_code:?}");
+            }
             exit_code
         },
     }
