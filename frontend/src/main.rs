@@ -180,7 +180,6 @@ fn main() -> ExitCode {
         Err(e) => {
             eprint!("{e} ");
             let exit_code = e.report();
-            eprintln!("({exit_code:?}");
             exit_code
         },
     }
