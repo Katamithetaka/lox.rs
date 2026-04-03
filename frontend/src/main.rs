@@ -178,7 +178,6 @@ fn main() -> ExitCode {
     match execute_command(command) {
         Ok(_) => ExitCode::SUCCESS,
         Err(e) => {
-            eprint!("{e}");
             let exit_code = e.report();
             exit_code
         },
