@@ -22,7 +22,7 @@ impl<'a> Display for UnaryOp {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct UnaryExpression<'a> {
     pub rhs: Box<Expressions<'a>>,
     pub op: UnaryOp,

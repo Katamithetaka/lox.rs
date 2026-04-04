@@ -1,9 +1,1 @@
-{
-  var hello = "outer hello";
-  {
-    var hello = "inner hello";
-    print hello;
-  }
-  print hello;
-}
-print hello;
+if (true) "ok"; else var foo;

@@ -3,7 +3,7 @@ use crate::expressions::{Expressions, prelude::Identifier};
 
 
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct DeclareStatement<'a> {
     pub ident: Identifier<'a>,
     pub expr: Option<Expressions<'a>>,

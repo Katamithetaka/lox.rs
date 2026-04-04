@@ -5,7 +5,7 @@ use crate::{expressions::prelude::Identifier, statements::Statements};
 
 
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct FunctionDeclareStatement<'a> {
     pub ident: Identifier<'a>,
     pub args: Vec<Identifier<'a>>,

@@ -25,7 +25,7 @@ impl<'a> Display for BinaryOp {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct BinaryExpression<'a> {
     pub lhs: Box<Expressions<'a>>,
     pub rhs: Box<Expressions<'a>>,

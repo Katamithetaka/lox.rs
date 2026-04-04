@@ -3,7 +3,7 @@ use common::line_type;
 use crate::{expressions::Expressions, statements::Statements};
 
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ForStatement<'a> {
     pub variable_declare:  Option<Box<Statements<'a>>>,
     pub test: Option<Expressions<'a>>,

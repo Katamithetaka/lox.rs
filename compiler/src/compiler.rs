@@ -1,4 +1,4 @@
-use ast_parser::{expressions::{Expressions, LineNumber, prelude::{BinaryOp, EqualityOp, Identifier, Literal, RelationalOp, UnaryOp}}, scanner::TokenValue, statements::{self, Statements}};
+use ast_parser::{expressions::{Expressions, LineNumber, prelude::{BinaryOp, EqualityOp, Identifier, Literal, LogicalExpression, LogicalOp, RelationalOp, UnaryOp}}, scanner::TokenValue, statements::{self, Statements, for_statement, prelude::{ForStatement, IfStatement}}};
 use common::{chunk::Chunk, error::{EvaluateError, ParserError, ParserErrorDetails, ProgramError}, heap::{Heap, Object}, instructions::{Instructions, encode, encode_w16, encode_w24}, keywords::Keyword, line_type, tokens::TokenKind, value::{FunctionKind, Value}};
 
 use crate::{global_table::GlobalTable, register_allocator::RegisterAllocator};
@@ -119,26 +119,48 @@ impl<'src> Compiler<'src> {
     }
 
     #[inline]
-    fn emit_jump(&mut self, op: Instructions, a: u8) -> usize {
+    fn emit_jump(&mut self, op: Instructions, a: u8, line: line_type) -> usize {
         self.chunk.code.push(encode_w16(op, a, 0xFFFF));
+        self.chunk.lines.push(line);
         self.chunk.code.len() - 1
     }
 
     #[inline]
+    fn jump_to(&mut self, op: Instructions, a: u8, address: usize, line: line_type) -> usize {
+        let offset: isize = -(self.chunk.code.len() as isize - address as isize as isize);
+
+        debug_assert!(offset >= i16::MIN as isize && offset <= i16::MAX as isize, "jump too far");
+
+        let offset = offset as i16;
+
+
+        self.chunk.code.push(encode_w16(op, a, i16::cast_unsigned(offset)));
+        self.chunk.lines.push(line);
+        self.chunk.code.len() - 1
+    }
+
+    #[inline]
+    fn get_address(&self) -> usize {
+        (self.chunk.code.len() - 1)
+    }
+
+    #[inline]
     fn patch_jump(&mut self, idx: usize) {
-        let offset = self.chunk.code.len() - idx - 1;
-        debug_assert!(offset <= u16::MAX as usize, "jump too far");
+        let offset = (self.chunk.code.len() as isize) - (idx as isize) - 1;
+        debug_assert!(offset >= i16::MIN as isize && offset <= i16::MAX as isize, "jump too far");
+        let offset = offset as i16;
+
         let op = (self.chunk.code[idx] >> 24) as u8;
         let a  = (self.chunk.code[idx] >> 16) as u8;
         self.chunk.code[idx] = encode_w16(
             unsafe { std::mem::transmute(op) },
             a,
-            offset as u16,
+            i16::cast_unsigned(offset),
         );
     }
 
     pub fn resolve_variable(&mut self, name: &str) -> ResolvedVar {
-        if let Some(local) = self.locals.iter().rfind(|l| l.name == name) {
+        if let Some(local) = self.locals.iter().rfind(|l| l.name == name && l.is_declared == true) {
             return ResolvedVar::Local(local.clone());
         }
 
@@ -241,6 +263,69 @@ impl<'src> Compiler<'src> {
         return dist;
     }
 
+    pub fn compile_if_statement<'a>(&mut self, statement: &IfStatement<'a>) -> Result<(), ProgramError> {
+
+        let mut branch_begins = vec![];
+        let mut branch_ends = vec![];
+
+        for (expr, statements, line) in statement.statements.iter() {
+            if let Some(jmp_index) = branch_begins.last() {
+                self.patch_jump(*jmp_index);
+            }
+
+            if let Some(expr) = expr {
+                let r = self.compile_expression(&expr)?;
+                let jmp_index = self.emit_jump(Instructions::JumpIfFalse, r, *line);
+                branch_begins.push(jmp_index);
+            }
+            else {
+                let r = self.load_value(Value::bool(true), *line);
+                let jmp_index = self.emit_jump(Instructions::JumpIfFalse, r, *line);
+                branch_begins.push(jmp_index);
+            }
+
+
+            self.compile_statement(&statements)?;
+            let jmp_index = self.emit_jump(Instructions::Jump, 0, *line);
+            branch_ends.push(jmp_index);
+        }
+
+        if let Some(jmp_index) = branch_begins.last() {
+            self.patch_jump(*jmp_index);
+        }
+
+        for end in branch_ends {
+            self.patch_jump(end);
+        }
+
+        Ok(())
+    }
+
+    pub fn compile_binary_expression<'a>(&mut self, op: Instructions, left: &Expressions<'a>, right: &Expressions<'a>, line_number: line_type) -> Result<u8, ProgramError> {
+        let dist = self.registers.alloc_temp();
+        let left = self.compile_expression(left)?;
+        self.registers.alloc_temp();
+        let right = self.compile_expression(right)?;
+
+        self.emit(op, dist, left, right, line_number);
+        self.registers.free_temp();
+        Ok(dist)
+    }
+
+    pub fn compile_logical_expression<'a>(&mut self, expression: &LogicalExpression<'a>) -> Result<u8, ProgramError> {
+        let op = match expression.op {
+            LogicalOp::Or => Instructions::JumpIfTrue,
+            LogicalOp::And => Instructions::JumpIfFalse,
+        };
+
+        let r = self.compile_expression(&expression.lhs)?;
+        let j = self.emit_jump(op, r, expression.line_number());
+        let rhs = self.compile_expression(&expression.rhs)?;
+        self.emit(Instructions::Move, r, rhs, 0, expression.line_number());
+        self.patch_jump(j);
+        return Ok(r);
+    }
+
     pub fn compile_expression<'a>(&mut self, expression: &Expressions<'a>) -> Result<u8, ProgramError> {
         match expression {
             Expressions::Literal(literal) => {
@@ -287,50 +372,35 @@ impl<'src> Compiler<'src> {
                 Ok(dist)
             }
             Expressions::BinaryExpression(binary) => {
-                let line = binary.line_number();
-                let dist = self.registers.alloc_temp();
-                let left = self.compile_expression(&binary.lhs)?;
-                self.registers.alloc_temp();
-                let right = self.compile_expression(&binary.rhs)?;
+
                 let op = match binary.op {
                     BinaryOp::Plus => Instructions::Add,
                     BinaryOp::Minus => Instructions::Sub,
                     BinaryOp::Star => Instructions::Mul,
                     BinaryOp::Slash => Instructions::Div
                 };
-                self.emit(op, dist, left, right, line);
-                self.registers.free_temp();
-                Ok(dist)
+                self.compile_binary_expression(op, &binary.lhs, &binary.rhs, binary.line_number())
+
             }
             Expressions::EqualityExpression(binary) => {
-                let line = binary.line_number();
-                let dist = self.registers.alloc_temp();
-                let left = self.compile_expression(&binary.lhs)?;
-                self.registers.alloc_temp();
-                let right = self.compile_expression(&binary.rhs)?;
                 let op = match binary.op {
                     EqualityOp::EqualEqual => Instructions::Eq,
                     EqualityOp::BangEqual => Instructions::Neq,
                 };
-                self.emit(op, dist, left, right, line);
-                self.registers.free_temp();
-                Ok(dist)
+
+                self.compile_binary_expression(op, &binary.lhs, &binary.rhs, binary.line_number())
             }
             Expressions::RelationalExpression(binary) => {
-                let line = binary.line_number();
-                let dist = self.registers.alloc_temp();
-                let left = self.compile_expression(&binary.lhs)?;
-                self.registers.alloc_temp();
-                let right = self.compile_expression(&binary.rhs)?;
+
                 let op = match binary.op {
                     RelationalOp::Less => Instructions::Lt,
                     RelationalOp::LessEqual => Instructions::Lte,
                     RelationalOp::Greater => Instructions::Gt,
                     RelationalOp::GreaterEqual => Instructions::Gte,
                 };
-                self.emit(op, dist, left, right, line);
-                self.registers.free_temp();
-                Ok(dist)
+
+                self.compile_binary_expression(op, &binary.lhs, &binary.rhs, binary.line_number())
+
             }
             Expressions::AssignmentExpression(binary) => {
                 let line = binary.line_number();
@@ -339,6 +409,9 @@ impl<'src> Compiler<'src> {
                 self.registers.free_temp();
                 self.set_variable(&binary.lhs.token, right, line)
             },
+            Expressions::LogicalExpression(logical) => {
+                self.compile_logical_expression(logical)
+            }
             _ => Err(ParserError {
                 error: ParserErrorDetails::Unimplemented,
                 line: expression.line_number(),
@@ -479,7 +552,6 @@ impl<'src> Compiler<'src> {
                 Ok(())
             },
             Statements::DeclareStatement(declare_statement) => {
-
                 let line = declare_statement.ident.line_number();
 
                 let variable = self.create_variable(&declare_statement.ident.token);
@@ -501,6 +573,49 @@ impl<'src> Compiler<'src> {
                 self.compile_statements(&block_statement.statements)?;
                 self.end_scope(block_statement.end_line);
                 Ok(())
+            },
+            Statements::WhileStatement(while_statement) => {
+                let addr = self.get_address();
+                let r = self.compile_expression(&while_statement.expression)?;
+                let idx = self.emit_jump(Instructions::JumpIfFalse, r, while_statement.expression.line_number());
+                self.compile_statement(&while_statement.statement)?;
+                self.jump_to(Instructions::Jump, 0, addr, while_statement.expression.line_number());
+                self.patch_jump(idx);
+
+                Ok(())
+            },
+            Statements::ForStatement(for_statement) => {
+                self.scope_depth += 1;
+
+
+
+                if let Some(dec) = &for_statement.variable_declare {
+                    self.collect_locals(&[*dec.clone()])?;
+                    self.compile_statement(&dec)?;
+                }
+
+                let addr = self.get_address();
+                let r = if let Some(cmp) = &for_statement.test {
+                    self.compile_expression(&cmp)?
+                }
+                else {
+                    self.load_value(Value::bool(true), for_statement.begin_line)
+                };
+                let idx = self.emit_jump(Instructions::JumpIfFalse, r, for_statement.begin_line);
+
+
+                self.compile_statement(&for_statement.statement)?;
+
+                if let Some(inc) = &for_statement.inc {
+                    self.compile_expression(&inc)?;
+                }
+                self.jump_to(Instructions::Jump, 0, addr, for_statement.end_line);
+                self.patch_jump(idx);
+                self.end_scope(for_statement.end_line);
+                Ok(())
+            },
+            Statements::IfStatement(if_statement) => {
+                self.compile_if_statement(if_statement)
             }
             _ => Err(ParserError {
                 error: ParserErrorDetails::Unimplemented,

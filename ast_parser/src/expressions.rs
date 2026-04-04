@@ -60,7 +60,7 @@ pub trait LineNumber {
     fn line_number(&self) -> line_type;
 }
 
-#[derive(Debug, derive_more::From, derive_more::Display, derive_more::TryInto)]
+#[derive(Debug, derive_more::From, derive_more::Display, derive_more::TryInto, Clone)]
 pub enum Expressions<'a> {
     #[from]
     BinaryExpression(BinaryExpression<'a>),

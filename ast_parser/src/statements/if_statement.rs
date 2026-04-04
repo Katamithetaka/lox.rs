@@ -4,7 +4,7 @@ use crate::{expressions::Expressions, statements::Statements};
 
 
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct IfStatement<'a> {
     pub statements: Vec<(Option<Expressions<'a>>, Statements<'a>, line_type)>,
 }

@@ -4,7 +4,7 @@ use common::{
     chunk::Chunk,
     error::EvaluateError,
     heap::{Closure, Function, Heap, Object, ObjectId},
-    instructions::{Instructions, get_w16, unpack_instruction},
+    instructions::{Instructions, get_w16, get_w24, unpack_instruction},
     value::{FunctionKind, Value},
 };
 
@@ -222,6 +222,30 @@ impl Vm {
                 }
                 (Instructions::Neq, dst, lhs, rhs) => {
                     reg!(dst) = Value::bool(!(reg!(lhs).equals(reg!(rhs), &self.heap)))
+                }
+
+                // Jumps
+
+                (Instructions::JumpIfTrue, ..) => {
+                    let (_, r, a) = get_w16(instruction);
+                    if !(reg!(r).is_falsy()) {
+                        let offset = (u16::cast_signed(a));
+                        ip = ip.wrapping_add_signed(offset as isize);
+                    }
+                }
+
+                (Instructions::JumpIfFalse, ..) => {
+                    let (_, r, a) = get_w16(instruction);
+                    if reg!(r).is_falsy() {
+                        let offset = (u16::cast_signed(a));
+                        ip =  ip.wrapping_add_signed(offset as isize);
+                    }
+                }
+                (Instructions::Jump, ..) => {
+                    let (_, _, a) = get_w16(instruction);
+                    let offset = (u16::cast_signed(a));
+                    ip = ip.wrapping_add_signed(offset as isize);
+
                 }
 
                 // Global

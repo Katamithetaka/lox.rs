@@ -4,7 +4,7 @@ use crate::{
     statements::{Statements},
 };
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct BlockStatement<'a> {
     pub statements: Vec<Statements<'a>>,
     pub begin_line: line_type,

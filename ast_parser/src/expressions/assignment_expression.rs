@@ -6,7 +6,7 @@ use crate::expressions::{Expressions, LineNumber, prelude::Identifier};
 
 
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct AssignmentExpression<'a> {
     pub lhs: Identifier<'a>,
     pub rhs: Box<Expressions<'a>>,

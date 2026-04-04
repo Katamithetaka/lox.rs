@@ -5,7 +5,7 @@ use common::line_type;
 use crate::expressions::{Expressions, LineNumber};
 
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct CallExpression<'a> {
     pub lhs: Box<Expressions<'a>>,
     pub arguments: Vec<Expressions<'a>>,

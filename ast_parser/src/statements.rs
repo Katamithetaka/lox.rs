@@ -24,7 +24,7 @@ pub mod class_declare_statement;
 ///
 /// Each variant corresponds to a specific type of statement, such as a block,
 /// a variable declaration, or a function declaration.
-#[derive(derive_more::From, derive_more::TryInto, Debug)]
+#[derive(derive_more::From, derive_more::TryInto, Debug, Clone)]
 pub enum Statements<'a> {
     /// A variable declaration statement.
     DeclareStatement(DeclareStatement<'a>),

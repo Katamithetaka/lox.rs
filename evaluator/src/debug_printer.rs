@@ -94,16 +94,16 @@ pub fn format_instruction(instruction: u32) -> String {
 
         },
         Instructions::Jump => {
-            let (_, a) = get_w24(instruction);
-            format!("{} {}", format_name("OP_JMP"), a)
+            let (_, _, a) = get_w16(instruction);
+            format!("{} {}", format_name("OP_JMP"), u16::cast_signed(a))
         },
         Instructions::JumpIfFalse => {
             let (_, r, b) = get_w16(instruction);
-            format!("{} r{r} {b}", format_name("OP_JMP_IF_FALSE"))
+            format!("{} r{r} {}", format_name("OP_JMP_IF_FALSE"), u16::cast_signed(b))
         },
         Instructions::JumpIfTrue => {
             let (_, r, b) = get_w16(instruction);
-            format!("{} r{r} {b}", format_name("OP_JMP_IF_FALSE"))
+            format!("{} r{r} {}", format_name("OP_JMP_IF_FALSE"), u16::cast_signed(b))
         },
         Instructions::DefGlobal => {
             let (_, dist, r, _) = unpack_instruction(instruction);
@@ -202,6 +202,7 @@ pub fn dissassemble(chunk: &Chunk, name: &str) {
 
     eprintln!("\n");
     while ip < chunk.code.len() {
+        eprint!("{ip:04} ");
         let instruction = fetch!();
         eprintln!("{}", format_instruction(instruction))
     }

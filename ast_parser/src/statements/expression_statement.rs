@@ -2,7 +2,7 @@
 use crate::expressions::Expressions;
 
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ExprStatement<'a> {
     pub expr: Expressions<'a>,
 }

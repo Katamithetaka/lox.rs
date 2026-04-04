@@ -2,7 +2,7 @@ use crate::{
     expressions::Expressions, statements::Statements
 };
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct WhileStatement<'a> {
     pub expression: Expressions<'a>,
     pub statement: Box<Statements<'a>>,

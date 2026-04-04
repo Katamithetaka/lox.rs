@@ -4,7 +4,7 @@ use crate::expressions::Expressions;
 
 
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ReturnStatement<'a> {
     pub expr: Option<Expressions<'a>>,
     pub line_number: line_type,

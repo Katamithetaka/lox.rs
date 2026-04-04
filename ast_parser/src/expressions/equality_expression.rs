@@ -20,7 +20,7 @@ impl<'a> Display for EqualityOp {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct EqualityExpression<'a> {
     pub lhs: Box<Expressions<'a>>,
     pub rhs: Box<Expressions<'a>>,

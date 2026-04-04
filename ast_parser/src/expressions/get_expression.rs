@@ -6,7 +6,7 @@ use common::line_type;
 use crate::expressions::{Expressions, LineNumber, prelude::Identifier};
 
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct GetExpression<'a> {
     pub lhs: Box<Expressions<'a>>,
     pub rhs: Identifier<'a>,

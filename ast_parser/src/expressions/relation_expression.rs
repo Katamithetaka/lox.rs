@@ -25,7 +25,7 @@ impl<'a> Display for RelationalOp {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct RelationalExpression<'a> {
     pub lhs: Box<Expressions<'a>>,
     pub rhs: Box<Expressions<'a>>,

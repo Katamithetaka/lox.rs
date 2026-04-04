@@ -6,7 +6,7 @@ use crate::{expressions::LineNumber, scanner::Token};
 
 
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Literal<'a> {
     pub token: &'a Token<'a>,
 }

@@ -3,7 +3,7 @@ use crate::{expressions::prelude::Identifier, statements::prelude::FunctionDecla
 
 
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ClassDeclareStatement<'a> {
     pub ident: Identifier<'a>,
     pub functions: Vec<FunctionDeclareStatement<'a>>,

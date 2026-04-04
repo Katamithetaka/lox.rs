@@ -7,7 +7,7 @@ use crate::{expressions::{LineNumber, prelude::Identifier}, scanner::Token};
 
 
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Super<'a> {
     pub token: Cow<'a, str>,
     pub line: line_type,
