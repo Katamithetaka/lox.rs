@@ -1,10 +1,10 @@
-use std::{array, mem::MaybeUninit};
+use std::{array};
 
 use common::{
     chunk::Chunk,
     error::EvaluateError,
     heap::{Closure, Function, Heap, Object, ObjectId},
-    instructions::{Instructions, get_w16, get_w24, unpack_instruction},
+    instructions::{Instructions, get_w16, unpack_instruction},
     value::{FunctionKind, Value},
 };
 
@@ -25,6 +25,7 @@ pub struct CallFrame {
                               // total: 20 bytes
 }
 
+#[allow(unused)]
 pub struct Vm {
     // Call stack — fixed size, no allocation after startup
     frames: Vec<CallFrame>,
@@ -117,6 +118,13 @@ impl Vm {
             ($r:expr) => {
                 self.stack[base + $r as usize]
             };
+        }
+
+        macro_rules! reg_range {
+            ($begin: expr, $end: expr) => {
+                &self.stack[base + $begin as usize..(base as usize + $begin as usize + $end as usize) ]
+
+            }
         }
 
         macro_rules! constant {
@@ -258,6 +266,17 @@ impl Vm {
 
 
                 // Call
+
+                (Instructions::Call, dst, src, num_args) => {
+                    let v = reg!(src);
+                    let arguments = reg_range!(src + 1, src + num_args + 1).to_vec();
+                    if v.is_global_function() {
+                        let f = self.heap.get_global_function(v.unwrap_gc())?;
+                        let v = (f.call)(&arguments, &mut self.stack[..], &mut self.heap);
+                        reg!(dst) = v;
+                    }
+                }
+
                 (Instructions::Return, src, _, _) => {
                     let result = reg!(src);
                     let dst = self.frames.last().unwrap().call_dst;

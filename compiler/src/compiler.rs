@@ -1,5 +1,5 @@
-use ast_parser::{expressions::{Expressions, LineNumber, prelude::{BinaryOp, EqualityOp, Identifier, Literal, LogicalExpression, LogicalOp, RelationalOp, UnaryOp}}, scanner::TokenValue, statements::{self, Statements, for_statement, prelude::{ForStatement, IfStatement}}};
-use common::{chunk::Chunk, error::{EvaluateError, ParserError, ParserErrorDetails, ProgramError}, heap::{Heap, Object}, instructions::{Instructions, encode, encode_w16, encode_w24}, keywords::Keyword, line_type, tokens::TokenKind, value::{FunctionKind, Value}};
+use ast_parser::{expressions::{Expressions, LineNumber, prelude::{BinaryOp, EqualityOp, Literal, LogicalExpression, LogicalOp, RelationalOp, UnaryOp}}, scanner::TokenValue, statements::{Statements, prelude::{IfStatement}}};
+use common::{chunk::Chunk, error::{EvaluateError, ParserError, ParserErrorDetails, ProgramError}, heap::{Heap, Object}, instructions::{Instructions, encode, encode_w16,}, keywords::Keyword, line_type, tokens::TokenKind, value::{FunctionKind, Value}};
 
 use crate::{global_table::GlobalTable, register_allocator::RegisterAllocator};
 
@@ -112,11 +112,11 @@ impl<'src> Compiler<'src> {
         self.chunk.lines.push(line);
     }
 
-    #[inline]
-    fn emit_w24(&mut self, op: Instructions, ax: u32, line: line_type) {
-        self.chunk.code.push(encode_w24(op, ax));
-        self.chunk.lines.push(line);
-    }
+    // #[inline]
+    // fn emit_w24(&mut self, op: Instructions, ax: u32, line: line_type) {
+    //     self.chunk.code.push(encode_w24(op, ax));
+    //     self.chunk.lines.push(line);
+    // }
 
     #[inline]
     fn emit_jump(&mut self, op: Instructions, a: u8, line: line_type) -> usize {
@@ -141,7 +141,7 @@ impl<'src> Compiler<'src> {
 
     #[inline]
     fn get_address(&self) -> usize {
-        (self.chunk.code.len() - 1)
+        self.chunk.code.len() - 1
     }
 
     #[inline]
@@ -411,6 +411,26 @@ impl<'src> Compiler<'src> {
             },
             Expressions::LogicalExpression(logical) => {
                 self.compile_logical_expression(logical)
+            },
+            Expressions::CallExpression(call_expr) => {
+                let dst = self.registers.alloc_temp();
+                let r = self.compile_expression(&call_expr.lhs)?;
+                let num_args = call_expr.arguments.len() as u8;
+
+                for i in call_expr.arguments.iter() {
+                    self.registers.alloc_temp();
+                    self.compile_expression(i)?;
+                }
+
+                self.emit(Instructions::Call, dst, r, num_args, call_expr.line_number());
+
+                for _ in 0..num_args {
+                    self.registers.free_temp();
+                }
+
+                self.registers.free_temp();
+
+                Ok(dst)
             }
             _ => Err(ParserError {
                 error: ParserErrorDetails::Unimplemented,
@@ -477,7 +497,7 @@ impl<'src> Compiler<'src> {
             }).sum();
     }
 
-    fn global_table(&mut self) -> &mut GlobalTable {
+    pub fn global_table(&mut self) -> &mut GlobalTable {
         unsafe { &mut *self.global_table }
     }
 

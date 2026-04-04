@@ -1,3 +1,5 @@
+pub mod global_functions;
+
 use std::{ffi::OsString, fs, process::{ExitCode, Termination}};
 
 use ast_parser::{
@@ -9,6 +11,8 @@ use clap::{Parser, Subcommand};
 use common::{chunk::Chunk, error::{ProgramError, ScanningError}, heap::{Heap}, instructions::Instructions};
 use compiler::{compiler::{Compiler, UpvalueDesc}, global_table::GlobalTable};
 use evaluator::{debug_printer::dissassemble, vm::Vm};
+
+use crate::global_functions::register_global_functions;
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
@@ -58,6 +62,7 @@ fn compile_expression<'a, 'b, 'c, 'd>(source: &'a str, name: &'a str, heap: &'c 
     unsafe { DEBUG_ERROR = true };
 
     let mut compiler = Compiler::new(source, name, heap, global_table);
+    register_global_functions(&mut compiler);
 
     match expression {
         Either::Left(e) => compiler.compiler_print(&e)?,
@@ -89,8 +94,9 @@ fn parse_statements<'a, 'b>(tokens: &'a [Token<'b>]) -> Result<Vec<Statements<'a
 fn compile_statements<'a, 'b, 'c, 'd>(source: &'a str, name: &'a str, heap: &'c mut Heap, global_table: &'d mut GlobalTable, statements: Vec<Statements<'a>>) -> Result<(Chunk, Vec<UpvalueDesc>), ProgramError> {
     unsafe { DEBUG_ERROR = true };
 
-    Compiler::collect_globals(&statements, global_table);
     let mut compiler = Compiler::new(source, name, heap, global_table);
+    register_global_functions(&mut compiler);
+    Compiler::collect_globals(&statements, global_table);
 
     compiler.compile_statements(&statements)?;
 

@@ -1,4 +1,4 @@
-use crate::{chunk::Chunk, error::EvaluateError, value::FunctionKind};
+use crate::{chunk::Chunk, error::EvaluateError, value::{FunctionKind, Value}};
 
 #[derive(Debug, Clone, Copy)]
 pub struct ObjectId(pub u32);
@@ -21,7 +21,11 @@ pub type Class = ();
 pub type Instance = ();
 pub type BoundMethod = ();
 pub type Upvalue = ();
-pub type GlobalFunction = ();
+pub struct GlobalFunction {
+    pub name: &'static str,
+    pub args_count: u8,
+    pub call: fn(arguments: &[Value], stack: &mut [Value], heap: &mut Heap) -> Value
+}
 
 pub enum Object {
     String(LoxString),
@@ -79,6 +83,14 @@ impl Heap {
     pub fn get_closure(&self, id: ObjectId) -> Result<&Closure, EvaluateError> {
         match self.get(id) {
             Object::Closure(s) => Some(s),
+            _ => None
+        }.ok_or_else(|| EvaluateError::InvalidHeapType)
+    }
+
+    #[inline]
+    pub fn get_global_function(&self, id: ObjectId) -> Result<&GlobalFunction, EvaluateError> {
+        match self.get(id) {
+            Object::GlobalFunction(s) => Some(s),
             _ => None
         }.ok_or_else(|| EvaluateError::InvalidHeapType)
     }

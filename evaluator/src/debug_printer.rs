@@ -1,4 +1,4 @@
-use common::{chunk::Chunk, instructions::{Instructions, get_w16, get_w24, unpack_instruction}};
+use common::{chunk::Chunk, instructions::{Instructions, get_w16, unpack_instruction}};
 
 fn format_name(name: &str) -> String {
     format!("{name:16}")
@@ -136,9 +136,9 @@ pub fn format_instruction(instruction: u32) -> String {
             format_single_register("OP_CLOSURE", r)
         },
         Instructions::Call => {
-            let (_, a, b, _) = unpack_instruction(instruction);
+            let (_, c, a, b) = unpack_instruction(instruction);
 
-            format!("{} r{a} r[{}..{}]", format_name("OP_CALL"), a + 1, a + b + 1)
+            format!("{} r{c} r{a} r[{}..{}]", format_name("OP_CALL"), a + 1, a + b + 1)
         },
         Instructions::CallMethod => {
             let (_, a, b, _) = unpack_instruction(instruction);
