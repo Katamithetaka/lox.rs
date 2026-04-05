@@ -38,6 +38,7 @@ pub struct Local {
     pub depth: u32,
     pub register: u8,
     pub is_declared: bool,
+    pub is_readable: bool,
     pub is_captured: bool,  // needs CLOSE_UPVALUE on scope exit
 }
 
@@ -190,7 +191,18 @@ impl<'src> Compiler<'src> {
             };
         }
 
-        ResolvedVar::Global(Some(self.global_table().declare(name)))
+        // 2. get a global that HAS already been declared
+        if let Some(global) = self.global_table().resolve_declared(name) {
+            return ResolvedVar::Global(Some(global));
+        }
+
+        // 3. get a local that is a function
+        if let Some(function) = self.locals.iter().rfind(|l| l.name == name && l.is_readable) {
+            return ResolvedVar::Local(function.clone());
+
+        }
+
+        ResolvedVar::Global(Some(self.global_table().predeclare(name)))
     }
 
     fn add_upvalue(&mut self, index: u8, is_local: bool) -> u8 {
@@ -339,7 +351,7 @@ impl<'src> Compiler<'src> {
     pub fn compile_expression_force_allocate<'a>(&mut self, expression: &Expressions<'a>) -> Result<u8, ProgramError> {
         if let Expressions::Identifier(identifier) = expression {
             if let ResolvedVar::Local(local) = self.resolve_variable(&identifier.token) {
-                if !local.is_declared {
+                if !local.is_readable {
                     return Err(ParserError { error: ParserErrorDetails::InvalidAssignementTarget, line: identifier.line_number() })?
                 };
 
@@ -368,7 +380,8 @@ impl<'src> Compiler<'src> {
             Expressions::Identifier(identifier) => {
                 match self.resolve_variable(&identifier.token) {
                     ResolvedVar::Local(local) => {
-                        if !local.is_declared {
+                        if !local.is_readable {
+                            dbg!(&identifier.token);
                             return Err(ParserError { error: ParserErrorDetails::InvalidAssignementTarget, line: identifier.line_number() })?
                         };
                         return Ok(local.register)
@@ -481,15 +494,15 @@ impl<'src> Compiler<'src> {
 
         for stmt in stmts {
             match stmt {
-                Statements::DeclareStatement(v) => table.declare(&v.ident.token),
-                Statements::FunctionDeclareStatement(f) => table.declare(&f.ident.token),
-                Statements::ClassDeclareStatement(c) => table.declare(&c.ident.token),
+                Statements::DeclareStatement(v) => table.predeclare(&v.ident.token),
+                Statements::FunctionDeclareStatement(f) => table.predeclare(&f.ident.token),
+                Statements::ClassDeclareStatement(c) => table.predeclare(&c.ident.token),
                 _ => 0
             };
         };
     }
 
-    fn declare_local(&mut self, variable_name: String, declared: bool, line: line_type) -> Result<(), ProgramError> {
+    fn declare_local(&mut self, variable_name: String, declared: bool, readable: bool, line: line_type) -> Result<(), ProgramError> {
         if self.locals.iter().find(|c| c.depth == self.scope_depth && self.name == &variable_name).is_some() {
             Err(ParserError {
                 error: ParserErrorDetails::VariableRedeclaration,
@@ -497,7 +510,7 @@ impl<'src> Compiler<'src> {
             })?
         }
         let local = self.registers.alloc_local();
-        let local = Local { name: variable_name.to_string(), depth: self.scope_depth, register: local, is_declared: declared, is_captured: false };
+        let local = Local { name: variable_name.to_string(), depth: self.scope_depth, register: local, is_declared: declared, is_readable: readable, is_captured: false };
         self.locals.push(local);
         Ok(())
 
@@ -508,15 +521,15 @@ impl<'src> Compiler<'src> {
 
         return stmts.iter().map(|stmt| match stmt {
                 Statements::DeclareStatement(v) => {
-                    self.declare_local(v.ident.token.to_string(), false, v.ident.line)?;
+                    self.declare_local(v.ident.token.to_string(), false, false, v.ident.line)?;
                     Ok(1)
                 },
                 Statements::FunctionDeclareStatement(f) => {
-                    self.declare_local(f.ident.token.to_string(), true, f.ident.line)?;
+                    self.declare_local(f.ident.token.to_string(), false, true, f.ident.line)?;
                     Ok(1)
                 },
                 Statements::ClassDeclareStatement(c) => {
-                    self.declare_local(c.ident.token.to_string(), false, c.ident.line)?;
+                    self.declare_local(c.ident.token.to_string(), false, false, c.ident.line)?;
                     Ok(1)
                 },
                 _ => Ok(0)
@@ -533,8 +546,10 @@ impl<'src> Compiler<'src> {
         }
         else {
             eprintln!("creating variable {} for scope {}", variable_name, self.scope_depth);
-            let local = self.locals.iter().find(|c| &c.name == variable_name && c.depth == self.scope_depth);
-            return DeclaredVariable::Local(local.cloned().expect("Locals should be pre-declared per scope!"));
+            let local = self.locals.iter_mut().find(|c| &c.name == variable_name && c.depth == self.scope_depth).expect("Locals should be pre-declared per scope!");
+            let return_val = local.clone();
+            local.is_declared = true;
+            return DeclaredVariable::Local(return_val);
         }
     }
 
@@ -558,20 +573,31 @@ impl<'src> Compiler<'src> {
         return Ok(r);
     }
 
-    fn init_variable(&mut self, variable: DeclaredVariable, register: u8, line: line_type) {
+    fn init_variable(&mut self, variable: DeclaredVariable, register: u8, line: line_type) -> Result<(), ProgramError> {
         match variable {
             DeclaredVariable::Local(local) => {
                 eprintln!("init variable {} for scope {}", local.name, self.scope_depth);
 
-                self.locals.iter_mut().rfind(|c| c.name == local.name && c.depth == local.depth).expect("Init a local that wasn't declared? (unreachable)").is_declared = true;
+                if local.is_declared {
+                    // This isn't supposed to happen!
+                    Err(ParserError {
+                        error: ParserErrorDetails::VariableRedeclaration,
+                        line,
+                    })?;
+                }
+
+                self.locals.iter_mut().rfind(|c| c.name == local.name && c.depth == local.depth).expect("Init a local that wasn't declared? (unreachable)").is_readable = true;
                 if local.register != register {
                     self.emit(Instructions::Move, local.register, register, 0, line);
                 }
             },
             DeclaredVariable::Global(global) => {
+                self.global_table().declare(global as usize);
                 self.emit(Instructions::DefGlobal, global, register, 0, line);
             },
         }
+
+        Ok(())
     }
 
     fn end_scope(&mut self, line: line_type) {
@@ -594,18 +620,18 @@ impl<'src> Compiler<'src> {
 
         match function_kind {
             FunctionKind::Method { is_derived: true } => {
-                compiler.declare_local("this".to_string(), true, line)?;
-                compiler.declare_local("super".to_string(), true, line)?;
+                compiler.declare_local("this".to_string(), true, true, line)?;
+                compiler.declare_local("super".to_string(), true, true, line)?;
             }
             FunctionKind::Method { is_derived: false } => {
-                compiler.declare_local("this".to_string(), true, line)?;
+                compiler.declare_local("this".to_string(), true, true, line)?;
             }
             FunctionKind::Function => {
             }
         };
 
         for arg in arguments {
-            compiler.declare_local(arg.token.to_string(), true, arg.line_number())?;
+            compiler.declare_local(arg.token.to_string(), true, true, arg.line_number())?;
         }
 
         compiler.collect_locals(statements)?;
@@ -687,7 +713,7 @@ impl<'src> Compiler<'src> {
                     self.load_value(Value::null(), line)
                 };
 
-                self.init_variable(variable, r, line);
+                self.init_variable(variable, r, line)?;
                 Ok(())
             },
             Statements::BlockStatement(block_statement) => {
@@ -710,8 +736,6 @@ impl<'src> Compiler<'src> {
             },
             Statements::ForStatement(for_statement) => {
                 self.scope_depth += 1;
-
-
 
                 if let Some(dec) = &for_statement.variable_declare {
                     self.collect_locals(&[*dec.clone()])?;
@@ -765,7 +789,7 @@ impl<'src> Compiler<'src> {
 
                 let constant = self.chunk.add_constant(Value::function(func));
                 let r = self.emit_closure(variable.clone(), constant, &upvalues, line);
-                self.init_variable(variable, r, line);
+                self.init_variable(variable, r, line)?;
 
                 Ok(())
             }

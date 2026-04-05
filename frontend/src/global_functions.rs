@@ -32,7 +32,7 @@ pub fn register_global_functions(compiler: &mut Compiler) {
     for func in functions {
         let name = func.name;
         let object_id = compiler.heap().alloc(Object::GlobalFunction(func));
-        let global = compiler.global_table().declare(name);
+        let global = compiler.global_table().predeclare(name);
         let r = compiler.load_value(Value::global_fn(object_id), 0);
         compiler.emit(Instructions::DefGlobal, global, r, 0, 0);
 
