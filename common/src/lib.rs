@@ -9,6 +9,7 @@ pub mod heap;
 pub mod value;
 pub mod chunk;
 pub mod line_info;
+pub mod debug_printer;
 
 pub type varint_type = u32;
 pub type line_type = u16;

@@ -5,8 +5,9 @@ pub struct ObjectId(pub u32);
 
 
 pub type LoxString = String;
+
 pub struct Function {
-    pub name: ObjectId,
+    pub name: String,
     pub args_count: u8,
     pub upvalue_count: u8,
     pub chunk: Chunk,
@@ -20,7 +21,15 @@ pub struct Closure {
 pub type Class = ();
 pub type Instance = ();
 pub type BoundMethod = ();
-pub type Upvalue = ();
+
+pub enum UpvalueState {
+    Open(u32),
+    Closed(Value)
+}
+
+pub struct Upvalue {
+    pub state: UpvalueState
+}
 pub struct GlobalFunction {
     pub name: &'static str,
     pub args_count: u8,
@@ -93,6 +102,25 @@ impl Heap {
             Object::GlobalFunction(s) => Some(s),
             _ => None
         }.ok_or_else(|| EvaluateError::InvalidHeapType)
+    }
+
+    #[inline]
+    pub fn get_upvalue(&self, id: ObjectId) -> Result<&Upvalue, EvaluateError> {
+        match self.get(id) {
+            Object::Upvalue(s) => Some(s),
+            _ => None
+        }
+        .ok_or_else(|| EvaluateError::InvalidHeapType)
+    }
+
+
+    #[inline]
+    pub fn get_upvalue_mut(&mut self, id: ObjectId) -> Result<&mut Upvalue, EvaluateError> {
+        match self.get_mut(id) {
+            Object::Upvalue(s) => Some(s),
+            _ => None
+        }
+        .ok_or_else(|| EvaluateError::InvalidHeapType)
     }
 
     #[inline]

@@ -10,7 +10,8 @@ use ast_parser::{
 use clap::{Parser, Subcommand};
 use common::{chunk::Chunk, error::{ProgramError, ScanningError}, heap::{Heap}, instructions::Instructions};
 use compiler::{compiler::{Compiler, UpvalueDesc}, global_table::GlobalTable};
-use evaluator::{debug_printer::dissassemble, vm::Vm};
+use common::{debug_printer::dissassemble};
+use evaluator::vm::Vm;
 
 use crate::global_functions::register_global_functions;
 

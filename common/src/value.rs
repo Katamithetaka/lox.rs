@@ -297,8 +297,8 @@ impl Value {
         else {
             match heap.get(self.as_object_id()) {
                 Object::String(s) => s.to_string(),
-                Object::Function(_) => todo!(),
-                Object::Closure(_) => todo!(),
+                Object::Function(n) => format!("<fn {}>", n.name),
+                Object::Closure(closure) => format!("<fn {}>", heap.get_function(closure.function).unwrap().name),
                 Object::Class(_) => todo!(),
                 Object::Instance(_) => todo!(),
                 Object::BoundMethod(_) => todo!(),

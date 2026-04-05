@@ -1,14 +1,9 @@
 use std::{array};
 
 use common::{
-    chunk::Chunk,
-    error::EvaluateError,
-    heap::{Closure, Function, Heap, Object, ObjectId},
-    instructions::{Instructions, get_w16, unpack_instruction},
-    value::{FunctionKind, Value},
+    chunk::Chunk, debug_printer::format_instruction, error::EvaluateError, heap::{Closure, Function, Heap, Object, ObjectId, Upvalue, UpvalueState}, instructions::{Instructions, get_w16, unpack_instruction}, value::{FunctionKind, Value}
 };
 
-use crate::debug_printer::format_instruction;
 
 const MAX_FRAMES: usize = 256;
 const STACK_SIZE: usize = 256 * MAX_FRAMES; // 64 frames * 256 registers
@@ -20,7 +15,7 @@ pub struct CallFrame {
     pub ip: u32,              // 4 — saved on call, restored on return
     pub base: u32,            // 4 — register base in value stack
     pub call_dst: u8,         // 1 - where to put the return value in the caller
-    pub is_constructor: bool, // 1
+    // pub is_constructor: bool, // 1
     pub args_count: u8,       // 1
                               // total: 20 bytes
 }
@@ -54,17 +49,57 @@ impl Vm {
         }
     }
 
+    fn capture_upvalue(&mut self, stack_slot: usize) -> ObjectId {
+        if let Some(&id) = self.open_upvalues.iter().find(|&&id| {
+            matches!(
+                self.heap.get_upvalue(id).map(|uv| &uv.state),
+                Ok(UpvalueState::Open(s)) if *s == stack_slot as u32
+            )
+        }) {
+            return id;
+        }
+
+        let id = self.heap.alloc(Object::Upvalue(Upvalue {
+            state: UpvalueState::Open(stack_slot as u32),
+        }));
+        let pos = self.open_upvalues.partition_point(|&id| {
+            matches!(
+                self.heap.get_upvalue(id).map(|uv| &uv.state),
+                Ok(UpvalueState::Open(s)) if (*s as usize) < stack_slot
+            )
+        });
+        self.open_upvalues.insert(pos, id);
+        id
+    }
+
+    fn close_upvalues(&mut self, from_slot: usize) {
+        for &id in &self.open_upvalues {
+            let uv = self.heap.get_upvalue_mut(id).unwrap();
+            if let UpvalueState::Open(slot) = uv.state {
+                if slot as usize >= from_slot {
+                    // Copy value off the stack into the upvalue itself
+                    uv.state = UpvalueState::Closed(self.stack[slot as usize]);
+                }
+            }
+        }
+        // Remove closed upvalues from the open list
+        self.open_upvalues.retain(|&id| {
+            matches!(
+                self.heap.get_upvalue(id).map(|uv| &uv.state),
+                Ok(UpvalueState::Open(_))
+            )
+        });
+    }
+
     #[allow(unused_mut, unused)]
     pub fn run(&mut self, chunk: Chunk) -> Result<(), EvaluateError> {
-        let func_name = self.heap.alloc(Object::String("<script>".to_string()));
         let func_id = self.heap.alloc(Object::Function(Function {
-            name: func_name,
+            name: "<script>".to_string(),
             args_count: 0,
             upvalue_count: 0,
             chunk,
             kind: FunctionKind::Function,
         }));
-
 
         let closure_id = self.heap.alloc(Object::Closure(Closure {
             function: func_id,
@@ -77,7 +112,7 @@ impl Vm {
             ip: 0,
             base: 0,
             call_dst: 0,
-            is_constructor: false,
+            // is_constructor: false,
             args_count: 0,
         });
 
@@ -93,10 +128,28 @@ impl Vm {
                 let func = self
                     .heap
                     .get_function(self.heap.get_closure(frame.closure)?.function)?;
-                ip = frame.ip as usize;
-                base = frame.base as usize;
-                code = func.chunk.code.as_ptr();
-                constants = func.chunk.constants.as_ptr();
+
+                load_frame_with!(frame, func);
+            };
+        }
+
+        macro_rules! load_frame_with {
+            ($frame: ident, $func: ident) => {
+
+                ip = $frame.ip as usize;
+
+                base = $frame.base as usize;
+                code = $func.chunk.code.as_ptr();
+                constants = $func.chunk.constants.as_ptr();
+            };
+        }
+
+        macro_rules! load_frame_with_func {
+            ($func: ident) => {
+
+                let frame = self.frames.last().unwrap();
+
+                load_frame_with!(frame, $func);
             };
         }
 
@@ -265,15 +318,97 @@ impl Vm {
                 (Instructions::GetGlobal, dist, global, _) => reg!(dist) = global_ref!(global),
 
 
+                // Upvalues
+
+                (Instructions::Closure, dst, idx, _) => {
+                    let func_id = constant!(idx).as_function()?;
+                    let func = self.heap.get_function(func_id)?;
+                    let upvalues_count = func.upvalue_count as usize;
+                    let mut upvalues = Vec::with_capacity(upvalues_count);
+                    for _ in 0..upvalues_count {
+                        let instruction = fetch!();
+                        let (_, local, index, _) = unpack_instruction(instruction);
+                        let is_local = local != 0;
+
+                        let upvalue_id = if is_local {
+                            self.capture_upvalue((base + index as usize))
+                        }
+                        else {
+                            let frame_closure = self.heap.get_closure(self.frames.last().unwrap().closure)?;
+                            frame_closure.upvalues[index as usize]
+                        };
+
+                        upvalues.push(upvalue_id)
+                    }
+
+                    let closure_id = self.heap.alloc(Object::Closure(Closure {
+                        function: func_id,
+                        upvalues,
+                    }));
+                    reg!(dst) = Value::closure(closure_id);
+                }
+
+                (Instructions::CloseUpvalue, src, _, _) => {
+                    let slot = base + src as usize;
+                    self.close_upvalues(slot);
+                }
+                (Instructions::GetUpvalue, dst, src, _) => {
+                    let frame_closure = self.heap.get_closure(self.frames.last().unwrap().closure)?;
+                    let uv_id = frame_closure.upvalues[src as usize];
+                    let uv = self.heap.get_upvalue(uv_id)?;
+                    reg!(dst) = match uv.state {
+                        UpvalueState::Open(slot)  => {
+                            self.stack[slot as usize]
+                        }
+                        UpvalueState::Closed(val) => val,
+                    };
+                }
+
+                (Instructions::SetUpvalue, dst, src, _) => {
+                    let frame_closure = self.heap.get_closure(self.frames.last().unwrap().closure)?;
+                    let uv_id = frame_closure.upvalues[dst as usize];
+                    let uv = self.heap.get_upvalue_mut(uv_id)?;
+                    match &mut uv.state {
+                        UpvalueState::Open(slot)   => self.stack[*slot as usize] = reg!(src),
+                        UpvalueState::Closed(val)  => *val = reg!(src),
+                    };
+                }
+
                 // Call
 
-                (Instructions::Call, dst, src, num_args) => {
+                (Instructions::Call, src, num_args, _) => {
                     let v = reg!(src);
-                    let arguments = reg_range!(src + 1, src + num_args + 1).to_vec();
                     if v.is_global_function() {
+                        let arguments = reg_range!(src + 1, src + num_args + 1).to_vec();
                         let f = self.heap.get_global_function(v.unwrap_gc())?;
                         let v = (f.call)(&arguments, &mut self.stack[..], &mut self.heap);
-                        reg!(dst) = v;
+                        reg!(src) = v;
+                    }
+                    else if v.is_closure() {
+                        let c = self.heap.get_closure(v.unwrap_gc())?;
+                        let f = self.heap.get_function(c.function)?;
+
+                        if f.args_count != num_args {
+                            return Err(EvaluateError::InvalidArgCount);
+                        }
+
+                        save_frame!();
+
+
+                        self.frames.push(CallFrame {
+                            closure: v.unwrap_gc(),
+                            function: c.function,
+                            ip: 0,
+                            base: (base + src  as usize) as u32 + 1,
+                            call_dst: src,
+                            args_count: num_args
+                        });
+
+                        load_frame_with_func!(f);
+
+                    }
+                    else {
+                        return Err(EvaluateError::InvalidValueType(v.as_debug_type()));
                     }
                 }
 

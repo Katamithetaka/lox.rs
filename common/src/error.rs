@@ -80,6 +80,8 @@ pub enum ParserErrorDetails {
 pub enum EvaluateError {
     #[error("Invalid value type: {0:?}")]
     InvalidValueType(ValueDebugType),
+    #[error("Invalid arg count")]
+    InvalidArgCount,
     #[error("Invalid heap type")]
     InvalidHeapType,
     #[error("Undefined variable")]

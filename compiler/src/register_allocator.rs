@@ -1,7 +1,7 @@
 
 pub struct RegisterAllocator {
-    next: u8,       // next free register
-    local_count: u8, // how many are pinned as locals
+    pub next: u8,       // next free register
+    pub local_count: u8, // how many are pinned as locals
 }
 
 impl RegisterAllocator {
@@ -19,7 +19,7 @@ impl RegisterAllocator {
         r
     }
     pub fn free_temp(&mut self) {
-        debug_assert!(self.next > self.local_count, "freeing into local space");
+        assert!(self.next > self.local_count, "freeing into local space");
         self.next -= 1;
     }
     pub fn alloc_local(&mut self) -> u8 {
@@ -30,8 +30,10 @@ impl RegisterAllocator {
     }
 
     pub fn free_local(&mut self) {
-        debug_assert!(self.local_count > 0);
+        assert!(self.local_count > 0);
         self.next -= 1;
         self.local_count -= 1;
     }
+
+
 }

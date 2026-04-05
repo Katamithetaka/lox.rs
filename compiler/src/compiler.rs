@@ -1,5 +1,5 @@
-use ast_parser::{expressions::{Expressions, LineNumber, prelude::{BinaryOp, EqualityOp, Literal, LogicalExpression, LogicalOp, RelationalOp, UnaryOp}}, scanner::TokenValue, statements::{Statements, prelude::{IfStatement}}};
-use common::{chunk::Chunk, error::{EvaluateError, ParserError, ParserErrorDetails, ProgramError}, heap::{Heap, Object}, instructions::{Instructions, encode, encode_w16,}, keywords::Keyword, line_type, tokens::TokenKind, value::{FunctionKind, Value}};
+use ast_parser::{expressions::{Expressions, LineNumber, prelude::{BinaryOp, EqualityOp, Identifier, Literal, LogicalExpression, LogicalOp, RelationalOp, UnaryOp}}, scanner::TokenValue, statements::{Statements, prelude::IfStatement, return_statement}};
+use common::{chunk::Chunk, debug_printer::dissassemble, error::{EvaluateError, ParserError, ParserErrorDetails, ProgramError}, heap::{Function, Heap, Object}, instructions::{Instructions, encode, encode_w16,}, keywords::Keyword, line_type, tokens::TokenKind, value::{FunctionKind, Value}};
 
 use crate::{global_table::GlobalTable, register_allocator::RegisterAllocator};
 
@@ -52,6 +52,7 @@ pub enum ResolvedVar {
     Global(Option<u8>),   // constant pool index of the name string
 }
 
+#[derive(Clone)]
 pub enum DeclaredVariable {
     Local(Local),
     Global(u8),
@@ -110,6 +111,13 @@ impl<'src> Compiler<'src> {
     fn emit_w16(&mut self, op: Instructions, a: u8, bx: u16, line: line_type) {
         self.chunk.code.push(encode_w16(op, a, bx));
         self.chunk.lines.push(line);
+    }
+
+    fn is_constructor(&self) -> bool {
+        match self.kind {
+            FunctionKind::Function => false,
+            FunctionKind::Method { .. } => self.name == "init",
+        }
     }
 
     // #[inline]
@@ -263,7 +271,7 @@ impl<'src> Compiler<'src> {
         return dist;
     }
 
-    pub fn compile_if_statement<'a>(&mut self, statement: &IfStatement<'a>) -> Result<(), ProgramError> {
+    pub fn compile_if_statement<'a>(&mut self, statement: &'src IfStatement<'a>) -> Result<(), ProgramError> {
 
         let mut branch_begins = vec![];
         let mut branch_ends = vec![];
@@ -302,6 +310,7 @@ impl<'src> Compiler<'src> {
     }
 
     pub fn compile_binary_expression<'a>(&mut self, op: Instructions, left: &Expressions<'a>, right: &Expressions<'a>, line_number: line_type) -> Result<u8, ProgramError> {
+
         let dist = self.registers.alloc_temp();
         let left = self.compile_expression(left)?;
         self.registers.alloc_temp();
@@ -309,6 +318,7 @@ impl<'src> Compiler<'src> {
 
         self.emit(op, dist, left, right, line_number);
         self.registers.free_temp();
+
         Ok(dist)
     }
 
@@ -326,6 +336,27 @@ impl<'src> Compiler<'src> {
         return Ok(r);
     }
 
+    pub fn compile_expression_force_allocate<'a>(&mut self, expression: &Expressions<'a>) -> Result<u8, ProgramError> {
+        if let Expressions::Identifier(identifier) = expression {
+            if let ResolvedVar::Local(local) = self.resolve_variable(&identifier.token) {
+                if !local.is_declared {
+                    return Err(ParserError { error: ParserErrorDetails::InvalidAssignementTarget, line: identifier.line_number() })?
+                };
+
+                let r = self.registers.alloc_temp();
+                self.emit(Instructions::Move, r, local.register, 0, identifier.line);
+                self.registers.free_temp();
+                Ok(r)
+            }
+            else {
+                self.compile_expression(expression)
+            }
+        }
+        else {
+            self.compile_expression(expression)
+        }
+    }
+
     pub fn compile_expression<'a>(&mut self, expression: &Expressions<'a>) -> Result<u8, ProgramError> {
         match expression {
             Expressions::Literal(literal) => {
@@ -340,7 +371,6 @@ impl<'src> Compiler<'src> {
                         if !local.is_declared {
                             return Err(ParserError { error: ParserErrorDetails::InvalidAssignementTarget, line: identifier.line_number() })?
                         };
-
                         return Ok(local.register)
                     },
                     ResolvedVar::Upvalue(upvalue) => {
@@ -413,24 +443,24 @@ impl<'src> Compiler<'src> {
                 self.compile_logical_expression(logical)
             },
             Expressions::CallExpression(call_expr) => {
-                let dst = self.registers.alloc_temp();
-                let r = self.compile_expression(&call_expr.lhs)?;
+                let callee_src = self.compile_expression_force_allocate(&call_expr.lhs)?;
+
+
                 let num_args = call_expr.arguments.len() as u8;
 
                 for i in call_expr.arguments.iter() {
                     self.registers.alloc_temp();
-                    self.compile_expression(i)?;
+                    self.compile_expression_force_allocate(i)?;
                 }
 
-                self.emit(Instructions::Call, dst, r, num_args, call_expr.line_number());
+                self.emit(Instructions::Call, callee_src, num_args, 0, call_expr.line_number());
 
                 for _ in 0..num_args {
                     self.registers.free_temp();
                 }
 
-                self.registers.free_temp();
 
-                Ok(dst)
+                Ok(callee_src)
             }
             _ => Err(ParserError {
                 error: ParserErrorDetails::Unimplemented,
@@ -459,38 +489,34 @@ impl<'src> Compiler<'src> {
         };
     }
 
-    fn collect_locals(&mut self, stmts: &[Statements]) -> Result<usize, ProgramError> {
-        let create_local = |this: &mut Self, variable_name: String, line: line_type| -> Result<Local, ProgramError> {
-            if this.locals.iter().find(|c| c.depth == this.scope_depth && this.name == &variable_name).is_some() {
-                Err(ParserError {
-                    error: ParserErrorDetails::VariableRedeclaration,
-                    line: line,
-                })?
-            }
+    fn declare_local(&mut self, variable_name: String, declared: bool, line: line_type) -> Result<(), ProgramError> {
+        if self.locals.iter().find(|c| c.depth == self.scope_depth && self.name == &variable_name).is_some() {
+            Err(ParserError {
+                error: ParserErrorDetails::VariableRedeclaration,
+                line: line,
+            })?
+        }
+        let local = self.registers.alloc_local();
+        let local = Local { name: variable_name.to_string(), depth: self.scope_depth, register: local, is_declared: declared, is_captured: false };
+        self.locals.push(local);
+        Ok(())
 
-            let local = this.registers.alloc_local();
-            Ok(Local { name: variable_name.to_string(), depth: this.scope_depth, register: local, is_declared: false, is_captured: false })
-        };
+    }
+
+    fn collect_locals(&mut self, stmts: &[Statements]) -> Result<usize, ProgramError> {
+
 
         return stmts.iter().map(|stmt| match stmt {
                 Statements::DeclareStatement(v) => {
-                    let local = create_local(self, v.ident.token.to_string(), v.ident.line)?;
-                    self.locals.push(local);
-
+                    self.declare_local(v.ident.token.to_string(), false, v.ident.line)?;
                     Ok(1)
                 },
                 Statements::FunctionDeclareStatement(f) => {
-                    let mut local = create_local(self, f.ident.token.to_string(), f.ident.line)?;
-                    local.is_declared = true; // sets this as usable because functions are callable before they're formally declared.
-                    self.locals.push(local);
-
+                    self.declare_local(f.ident.token.to_string(), true, f.ident.line)?;
                     Ok(1)
                 },
                 Statements::ClassDeclareStatement(c) => {
-                    let local = create_local(self, c.ident.token.to_string(), c.ident.line)?;
-                    self.locals.push(local);
-
-
+                    self.declare_local(c.ident.token.to_string(), false, c.ident.line)?;
                     Ok(1)
                 },
                 _ => Ok(0)
@@ -538,7 +564,9 @@ impl<'src> Compiler<'src> {
                 eprintln!("init variable {} for scope {}", local.name, self.scope_depth);
 
                 self.locals.iter_mut().rfind(|c| c.name == local.name && c.depth == local.depth).expect("Init a local that wasn't declared? (unreachable)").is_declared = true;
-                self.emit(Instructions::Move, local.register, register, 0, line);
+                if local.register != register {
+                    self.emit(Instructions::Move, local.register, register, 0, line);
+                }
             },
             DeclaredVariable::Global(global) => {
                 self.emit(Instructions::DefGlobal, global, register, 0, line);
@@ -561,8 +589,84 @@ impl<'src> Compiler<'src> {
         self.scope_depth -= 1;
     }
 
+    pub fn compile_function_body<'a>(&mut self,name: &'src str, arguments: &'src [Identifier<'a>], statements: &'src [Statements<'a>], function_kind: FunctionKind, line: line_type) -> Result<(Chunk, Vec<UpvalueDesc>), ProgramError> {
+        let mut compiler = Compiler::child(self, name, function_kind);
 
-    pub fn compile_statement<'a>(&mut self, statements: &Statements<'a>) -> Result<(), ProgramError> {
+        match function_kind {
+            FunctionKind::Method { is_derived: true } => {
+                compiler.declare_local("this".to_string(), true, line)?;
+                compiler.declare_local("super".to_string(), true, line)?;
+            }
+            FunctionKind::Method { is_derived: false } => {
+                compiler.declare_local("this".to_string(), true, line)?;
+            }
+            FunctionKind::Function => {
+            }
+        };
+
+        for arg in arguments {
+            compiler.declare_local(arg.token.to_string(), true, arg.line_number())?;
+        }
+
+        compiler.collect_locals(statements)?;
+        let mut has_return = false;
+        for stmt in statements {
+            compiler.compile_statement(stmt)?;
+            if stmt.is_return() {
+                has_return = true;
+                break;
+            }
+        }
+
+        if !has_return {
+            eprintln!("Adding manual return!");
+            if compiler.is_constructor() {
+                let r = compiler.locals.iter().rfind(|f| f.name == "this").unwrap().register;
+                // TODO: replace with global compiler line number later
+                compiler.emit_return(Instructions::Return, r, line);
+            }
+            else {
+
+                compiler.emit_return(Instructions::ReturnNil, 0, line);
+            }
+        }
+
+        Ok(compiler.finish())
+    }
+    pub fn emit_closure(&mut self, variable: DeclaredVariable, function: u8, upvalues: &[UpvalueDesc], line: line_type) -> u8 {
+        let dst = match &variable {
+            DeclaredVariable::Local(local) => local.register,
+            DeclaredVariable::Global(_) => self.registers.alloc_temp(),
+        };
+
+        self.emit(Instructions::Closure, dst, function as u8, 0, line);
+
+        for uv in upvalues {
+            // one word per upvalue descriptor
+            // is_local in byte 1 (the 'a' field)
+            // index    in byte 2 (the 'b' field)
+            let is_local = if uv.is_local {
+                1
+            } else {
+                0
+            };
+            self.emit(Instructions::NOP, is_local, uv.index, 0, line);
+        }
+
+        dst
+    }
+
+    pub fn emit_return(&mut self, instruction: Instructions, register: u8, line: line_type) {
+        for local in self.locals.clone().iter().rev() {
+            if local.is_captured {
+                self.emit(Instructions::CloseUpvalue, local.register, 0, 0, line);
+            }
+        }
+        self.emit(instruction, register, 0, 0, line);
+    }
+
+
+    pub fn compile_statement<'a>(&mut self, statements: &'src Statements<'a>) -> Result<(), ProgramError> {
         match statements {
             Statements::PrintStatement(print_statement) => {
                 self.compiler_print(&print_statement.expr)
@@ -637,6 +741,70 @@ impl<'src> Compiler<'src> {
             Statements::IfStatement(if_statement) => {
                 self.compile_if_statement(if_statement)
             }
+            Statements::FunctionDeclareStatement(function_declare_statement) => {
+                let line = function_declare_statement.ident.line_number();
+
+                let variable = self.create_variable(&function_declare_statement.ident.token);
+
+                let (chunk, upvalues) = self.compile_function_body(&function_declare_statement.ident.token,
+                    &function_declare_statement.args,
+                    &function_declare_statement.statements,
+                    function_declare_statement.function_kind,
+                    function_declare_statement.ident.line_number()
+                )?;
+
+                dissassemble(&chunk, &function_declare_statement.ident.token);
+
+                let func = self.heap().alloc(Object::Function(Function  {
+                    name: function_declare_statement.ident.token.to_string(),
+                    args_count: function_declare_statement.args.len() as u8,
+                    upvalue_count: upvalues.len() as u8,
+                    chunk,
+                    kind: function_declare_statement.function_kind,
+                }));
+
+                let constant = self.chunk.add_constant(Value::function(func));
+                let r = self.emit_closure(variable.clone(), constant, &upvalues, line);
+                self.init_variable(variable, r, line);
+
+                Ok(())
+            }
+            Statements::ReturnStatement(return_statement) => {
+                if let None = self.enclosing {
+                    Err(ParserError {
+                        error: ParserErrorDetails::InvalidReturnStatement,
+                        line: return_statement.line_number,
+                    })?;
+                }
+
+                match (self.is_constructor(), &return_statement.expr) {
+                    (true, Some(_)) =>  Err(ParserError {
+                        error: ParserErrorDetails::InvalidReturnStatement,
+                        line: return_statement.line_number,
+                    })?,
+                    _ => {}
+                }
+
+
+
+                if self.is_constructor() {
+                    let r = self.locals.iter().rfind(|f| f.name == "this").unwrap().register;
+                    self.emit_return(Instructions::Return, r,   return_statement.line_number);
+                }
+                else {
+                    if let Some(expr) = &return_statement.expr {
+                        let r = self.compile_expression(expr)?;
+                        self.emit_return(Instructions::Return, r,   return_statement.line_number);
+                    }
+                    else {
+                        self.emit_return(Instructions::ReturnNil,  0,  return_statement.line_number);
+                    }
+                }
+
+
+
+                Ok(())
+            }
             _ => Err(ParserError {
                 error: ParserErrorDetails::Unimplemented,
                 line: 0,
@@ -644,7 +812,7 @@ impl<'src> Compiler<'src> {
         }
     }
 
-    pub fn compile_statements(&mut self, statements: &[Statements<'_>]) -> Result<(), ProgramError> {
+    pub fn compile_statements(&mut self, statements: &'src [Statements<'_>]) -> Result<(), ProgramError> {
         for instruction in statements {
             self.compile_statement(instruction)?
         }
