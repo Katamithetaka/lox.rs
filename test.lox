@@ -1,15 +1,5 @@
-fun outer() {
-  fun inner() {
-    return "ok";
-  }
-
-  return "also ok";
-}
-
-if (true) {
-  fun nested() {
-    return;
-  }
-
-  return "not ok";
+fun foo(arg, arg) { // expect compile error
+  // Function body is irrelevant as the error
+  // occurs in parameter list
+  "body";
 }

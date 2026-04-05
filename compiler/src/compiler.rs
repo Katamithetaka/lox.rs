@@ -32,7 +32,7 @@ pub struct Compiler<'src> {
     pub heap: *mut Heap,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Local {
     pub name: String,
     pub depth: u32,
@@ -503,7 +503,8 @@ impl<'src> Compiler<'src> {
     }
 
     fn declare_local(&mut self, variable_name: String, declared: bool, readable: bool, line: line_type) -> Result<(), ProgramError> {
-        if self.locals.iter().find(|c| c.depth == self.scope_depth && self.name == &variable_name).is_some() {
+        if let Some(_) = self.locals.iter().find(|c| c.depth == self.scope_depth && &c.name == &variable_name) {
+            eprintln!("here!");
             Err(ParserError {
                 error: ParserErrorDetails::VariableRedeclaration,
                 line: line,
@@ -631,6 +632,7 @@ impl<'src> Compiler<'src> {
         };
 
         for arg in arguments {
+
             compiler.declare_local(arg.token.to_string(), true, true, arg.line_number())?;
         }
 
