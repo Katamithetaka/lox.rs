@@ -7,7 +7,7 @@ use common::{
 
 const MAX_FRAMES: usize = 256;
 const STACK_SIZE: usize = 256 * MAX_FRAMES; // 64 frames * 256 registers
-const DEBUG_PRINT_INSTRUCTION: bool = false;
+const DEBUG_PRINT_INSTRUCTION: bool = true;
 
 pub struct CallFrame {
     pub closure: ObjectId,    // 4 — for upvalue access
@@ -206,7 +206,8 @@ impl Vm {
             }
             match unpack_instruction(instruction) {
                 // Loads
-                (Instructions::LoadConst, dst, bx, _) => {
+                (Instructions::LoadConst, ..) => {
+                    let (_, dst, bx) = get_w16(instruction);
                     reg!(dst) = constant!(bx);
                 }
 
@@ -311,16 +312,26 @@ impl Vm {
 
                 // Global
 
-                (Instructions::DefGlobal, global_index, r, ..) => global!(global_index) = Some(reg!(r)),
+                (Instructions::DefGlobal, ..) => {
+                    let (_, r, global_index) = get_w16(instruction);
+                    global!(global_index) = Some(reg!(r))
+                },
 
-                (Instructions::SetGlobal, global_index, r, _) => global_ref!(global_index) = reg!(r),
+                (Instructions::SetGlobal, ..) => {
+                    let (_, r, global_index) = get_w16(instruction);
+                    global_ref!(global_index) = reg!(r)}
+                ,
 
-                (Instructions::GetGlobal, dist, global, _) => reg!(dist) = global_ref!(global),
+                (Instructions::GetGlobal, ..) => {
+                    let (_, dist, global) = get_w16(instruction);
+                    reg!(dist) = global_ref!(global)
+                }
 
 
                 // Upvalues
 
-                (Instructions::Closure, dst, idx, _) => {
+                (Instructions::Closure, _, _, _) => {
+                    let (_, dst, idx) = get_w16(instruction);
                     let func_id = constant!(idx).as_function()?;
                     let func = self.heap.get_function(func_id)?;
                     let upvalues_count = func.upvalue_count as usize;

@@ -1,5 +1,5 @@
-use ast_parser::{expressions::{Expressions, LineNumber, prelude::{BinaryOp, EqualityOp, Identifier, Literal, LogicalExpression, LogicalOp, RelationalOp, UnaryOp}}, scanner::TokenValue, statements::{Statements, prelude::IfStatement, return_statement}};
-use common::{chunk::Chunk, debug_printer::dissassemble, error::{EvaluateError, ParserError, ParserErrorDetails, ProgramError}, heap::{Function, Heap, Object}, instructions::{Instructions, encode, encode_w16,}, keywords::Keyword, line_type, tokens::TokenKind, value::{FunctionKind, Value}};
+use ast_parser::{expressions::{Expressions, LineNumber, prelude::{BinaryOp, EqualityOp, Identifier, Literal, LogicalExpression, LogicalOp, RelationalOp, UnaryOp}}, scanner::TokenValue, statements::{Statements, prelude::IfStatement}};
+use common::{chunk::Chunk, constant_index_type, debug_printer::dissassemble, error::{EvaluateError, ParserError, ParserErrorDetails, ProgramError}, global_index_type, heap::{Function, Heap, Object}, instructions::{Instructions, encode, encode_w16,}, keywords::Keyword, line_type, tokens::TokenKind, value::{FunctionKind, Value}};
 
 use crate::{global_table::GlobalTable, register_allocator::RegisterAllocator};
 
@@ -50,13 +50,13 @@ pub struct UpvalueDesc {
 pub enum ResolvedVar {
     Local(Local),    // register index
     Upvalue(u8),  // upvalue slot index
-    Global(Option<u8>),   // constant pool index of the name string
+    Global(Option<global_index_type>),   // constant pool index of the name string
 }
 
 #[derive(Clone)]
 pub enum DeclaredVariable {
     Local(Local),
-    Global(u8),
+    Global(global_index_type),
 }
 
 impl<'src> Compiler<'src> {
@@ -109,7 +109,7 @@ impl<'src> Compiler<'src> {
     }
 
     #[inline]
-    fn emit_w16(&mut self, op: Instructions, a: u8, bx: u16, line: line_type) {
+    pub fn emit_w16(&mut self, op: Instructions, a: u8, bx: u16, line: line_type) {
         self.chunk.code.push(encode_w16(op, a, bx));
         self.chunk.lines.push(line);
     }
@@ -230,13 +230,13 @@ impl<'src> Compiler<'src> {
             }
             else {
                 let constant = self.chunk.add_constant(Value::number(n));
-                self.emit(Instructions::LoadConst, dist, constant, 0, line);
+                self.emit_w16(Instructions::LoadConst, dist, constant,  line);
             }
         }
 
         else {
             let constant = self.chunk.add_constant(value);
-            self.emit(Instructions::LoadConst, dist, constant, 0, line);
+            self.emit_w16(Instructions::LoadConst, dist, constant,  line);
         }
 
         self.registers.free_temp();
@@ -265,13 +265,13 @@ impl<'src> Compiler<'src> {
                         }
                         else {
                             let constant = self.chunk.add_constant(Value::number(*n));
-                            self.emit(Instructions::LoadConst, dist, constant, 0, line);
+                            self.emit_w16(Instructions::LoadConst, dist, constant, line);
                         }
                     },
                     TokenValue::String(cow) => {
                         let object_id = self.heap().alloc(Object::String(cow.to_string()));
                         let constant = self.chunk.add_constant(Value::string(object_id));
-                        self.emit(Instructions::LoadConst, dist, constant, 0, line);
+                        self.emit_w16(Instructions::LoadConst, dist, constant, line);
                     },
                 }
             }
@@ -396,7 +396,7 @@ impl<'src> Compiler<'src> {
                         let global = global.ok_or_else(|| EvaluateError::UndefinedVariable)?;
 
                         let dst = self.registers.alloc_temp();
-                        self.emit(Instructions::GetGlobal, dst, global, 0, identifier.line_number());
+                        self.emit_w16(Instructions::GetGlobal, dst, global, identifier.line_number());
                         self.registers.free_temp();
                         return Ok(dst)
                     },
@@ -568,7 +568,7 @@ impl<'src> Compiler<'src> {
             }
             ResolvedVar::Global(global) => {
                 let global = global.ok_or_else(|| EvaluateError::UndefinedVariable)?;
-                self.emit(Instructions::SetGlobal, global, r, 0, line);
+                self.emit_w16(Instructions::SetGlobal, r, global, line);
             },
         };
         return Ok(r);
@@ -594,7 +594,7 @@ impl<'src> Compiler<'src> {
             },
             DeclaredVariable::Global(global) => {
                 self.global_table().declare(global as usize);
-                self.emit(Instructions::DefGlobal, global, register, 0, line);
+                self.emit_w16(Instructions::DefGlobal,  register, global, line);
             },
         }
 
@@ -661,13 +661,13 @@ impl<'src> Compiler<'src> {
 
         Ok(compiler.finish())
     }
-    pub fn emit_closure(&mut self, variable: DeclaredVariable, function: u8, upvalues: &[UpvalueDesc], line: line_type) -> u8 {
+    pub fn emit_closure(&mut self, variable: DeclaredVariable, function: constant_index_type, upvalues: &[UpvalueDesc], line: line_type) -> u8 {
         let dst = match &variable {
             DeclaredVariable::Local(local) => local.register,
             DeclaredVariable::Global(_) => self.registers.alloc_temp(),
         };
 
-        self.emit(Instructions::Closure, dst, function as u8, 0, line);
+        self.emit_w16(Instructions::Closure, dst, function, line);
 
         for uv in upvalues {
             // one word per upvalue descriptor

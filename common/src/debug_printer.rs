@@ -25,7 +25,7 @@ pub fn format_instruction(instruction: u32) -> String {
             format!("{} {a} {b} {c}", format_name("OP_NOP"))
         }
         Instructions::LoadConst => {
-            let (_, a, b, _) = unpack_instruction(instruction);
+            let (_, a, b) = get_w16(instruction);
             format!("{} r{a} c{b}", format_name("OP_LOADCONST"))
         },
         Instructions::LoadBool => {
@@ -106,17 +106,16 @@ pub fn format_instruction(instruction: u32) -> String {
             format!("{} r{r} {}", format_name("OP_JMP_IF_FALSE"), u16::cast_signed(b))
         },
         Instructions::DefGlobal => {
-            let (_, dist, r, _) = unpack_instruction(instruction);
-            format!("{} g{dist} r{r}", format_name("OP_DEF_GLOBAL"))
-
+            let (_, r, dist) = get_w16(instruction);
+            format!("{}  r{r} g{dist} ", format_name("OP_DEF_GLOBAL"))
         }
         Instructions::GetGlobal => {
-            let (_, dist, global, _) = unpack_instruction(instruction);
+            let (_, dist, global) = get_w16(instruction);
             format!("{} r{dist} g{global}", format_name("OP_GET_GLOBAL"))
         },
         Instructions::SetGlobal => {
-            let (_, dist, r, _) = unpack_instruction(instruction);
-            format!("{} g{dist} r{r}", format_name("OP_SET_GLOBAL"))
+            let (_, r, dist) = get_w16(instruction);
+            format!("{} r{r} g{dist}", format_name("OP_SET_GLOBAL"))
         },
         Instructions::GetUpvalue => {
             let (_, dist, upvalue, _) = unpack_instruction(instruction);
@@ -131,7 +130,7 @@ pub fn format_instruction(instruction: u32) -> String {
             format_single_register("OP_CLOSE_UPVALUE", dist)
         },
         Instructions::Closure => {
-            let (_, dst, global, _) = unpack_instruction(instruction);
+            let (_, dst, global) = get_w16(instruction);
 
             format!("{} r{dst} g{global}", format_name("OP_CLOSURE"))
         },
