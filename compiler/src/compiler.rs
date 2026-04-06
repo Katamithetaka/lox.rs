@@ -561,14 +561,18 @@ impl<'src> Compiler<'src> {
                     let num_args = call_expr.arguments.len() as u8;
 
                     for i in call_expr.arguments.iter() {
-                        self.registers.alloc_temp();
-                        self.compile_expression_force_allocate(i)?;
+                        let target = self.registers.alloc_temp();
+                        let src = self.compile_expression(i)?;
+                        if src != target {
+                            self.emit(Instructions::Move, target, src, 0, call_expr.line_number());
+                        }
                     }
 
-                    self.registers.alloc_temp();
+                    let method_name_reg = self.registers.alloc_temp();
 
                     let method_name = self.heap().alloc(Object::String(get_expr.rhs.token.to_string()));
-                    let method_name_reg = self.load_value(Value::string(method_name), get_expr.line_number());
+                    let method_name_constant = self.chunk.add_constant(Value::string(method_name));
+                    self.emit_w16(Instructions::LoadConst, method_name_reg, method_name_constant, get_expr.line_number());
                     self.emit(Instructions::CallMethod, callee_src, method_name_reg, num_args, call_expr.line_number());
 
                     for _ in 0..num_args {
@@ -579,14 +583,19 @@ impl<'src> Compiler<'src> {
                     Ok(callee_src)
                 }
                 else {
-                    let callee_src = self.compile_expression_force_allocate(&call_expr.lhs)?;
+                    let raw_callee = self.compile_expression_force_allocate(&call_expr.lhs)?;
+                    let callee_src = self.registers.alloc_temp();
+                    self.emit(Instructions::Move, callee_src, raw_callee, 0, call_expr.line_number());
 
 
                     let num_args = call_expr.arguments.len() as u8;
 
                     for i in call_expr.arguments.iter() {
-                        self.registers.alloc_temp();
-                        self.compile_expression_force_allocate(i)?;
+                        let target = self.registers.alloc_temp();
+                        let src = self.compile_expression(i)?;
+                        if src != target {
+                            self.emit(Instructions::Move, target, src, 0, call_expr.line_number());
+                        }
                     }
 
                     self.emit(Instructions::Call, callee_src, num_args, 0, call_expr.line_number());

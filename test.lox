@@ -1,15 +1,38 @@
-class Doughnut {
-  cook() {
-    print "Fry until golden brown.";
-  }
-}
+ class Superhero {
+   // Methods should be able to accept a parameter
+   useSpecialPower(hero) {
+     print "Using power: " + hero.specialPower;
+   }
 
-// Super can be used to call the overridden method
-// of the parent class
-class BostonCream < Doughnut {
-  cook() {
-    super.cook();
-  }
-}
+   // Methods should be able to accept a parameter
+   // of any type
+   hasSpecialPower(hero) {
+     return hero.specialPower;
+   }
 
-BostonCream().cook();
+   // Methods should be able to accept class
+   // instances as parameters and then update their
+   // properties
+   giveSpecialPower(hero, power) {
+     hero.specialPower = power;
+   }
+ }
+
+ fun performHeroics(hero, superheroClass) {
+   if (superheroClass.hasSpecialPower(hero)) {
+     superheroClass.useSpecialPower(hero);
+   } else {
+     print "No special power available";
+   }
+ }
+
+ var superman = Superhero();
+ var heroClass = Superhero();
+
+ if (true) {
+   heroClass.giveSpecialPower(superman, "Flight");
+ } else {
+   heroClass.giveSpecialPower(superman, "Strength");
+ }
+
+ performHeroics(superman, heroClass);
