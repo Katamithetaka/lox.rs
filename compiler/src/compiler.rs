@@ -29,7 +29,13 @@ pub struct Compiler<'src> {
     // Metadata
     pub name: &'src str,
     pub kind: FunctionKind,
+    pub current_class: Option<CurrentClass>,
     pub heap: *mut Heap,
+}
+
+#[derive(Clone, Copy)]
+pub struct CurrentClass {
+    pub has_superclass: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -71,6 +77,7 @@ impl<'src> Compiler<'src> {
             enclosing: None,
             name,
             kind: FunctionKind::Function,
+            current_class: None,
             heap,
             global_table,
         }
@@ -87,6 +94,7 @@ impl<'src> Compiler<'src> {
             enclosing: Some(parent as *mut _),
             name,
             kind,
+            current_class: parent.current_class,
             heap: parent.heap,
             global_table: parent.global_table,
         }
@@ -455,30 +463,142 @@ impl<'src> Compiler<'src> {
             Expressions::LogicalExpression(logical) => {
                 self.compile_logical_expression(logical)
             },
-            Expressions::CallExpression(call_expr) => {
-                let callee_src = self.compile_expression_force_allocate(&call_expr.lhs)?;
+            Expressions::GetExpression(get_expr) => {
+                let instance_src = self.compile_expression(&get_expr.lhs)?;
+                let instance = self.registers.alloc_temp();
+                self.emit(Instructions::Move, instance, instance_src, 0, get_expr.line_number());
 
+                let name_id = self.heap().alloc(Object::String(get_expr.rhs.token.to_string()));
+                let name_reg = self.load_value(Value::string(name_id), get_expr.line_number());
 
-                let num_args = call_expr.arguments.len() as u8;
-
-                for i in call_expr.arguments.iter() {
-                    self.registers.alloc_temp();
-                    self.compile_expression_force_allocate(i)?;
-                }
-
-                self.emit(Instructions::Call, callee_src, num_args, 0, call_expr.line_number());
-
-                for _ in 0..num_args {
-                    self.registers.free_temp();
-                }
-
-
-                Ok(callee_src)
+                self.emit(Instructions::GetField, instance, instance, name_reg, get_expr.line_number());
+                Ok(instance)
             }
-            _ => Err(ParserError {
-                error: ParserErrorDetails::Unimplemented,
-                line: expression.line_number(),
-            })?
+            Expressions::SetExpression(set_expr) => {
+                let instance_src = self.compile_expression(&set_expr.lhs.lhs)?;
+                let instance = self.registers.alloc_temp();
+                self.emit(Instructions::Move, instance, instance_src, 0, set_expr.line_number());
+
+                let value_src = self.compile_expression(&set_expr.rhs)?;
+                let value = self.registers.alloc_temp();
+                self.emit(Instructions::Move, value, value_src, 0, set_expr.line_number());
+
+                let name_id = self.heap().alloc(Object::String(set_expr.lhs.rhs.token.to_string()));
+                let name_reg = self.load_value(Value::string(name_id), set_expr.line_number());
+
+                self.emit(Instructions::SetField, instance, name_reg, value, set_expr.line_number());
+                self.emit(Instructions::Move, instance, value, 0, set_expr.line_number());
+                self.registers.free_temp();
+                Ok(instance)
+            }
+            Expressions::ThisExpression(this_expr) => {
+                if self.current_class.is_none() {
+                    Err(ParserError {
+                        error: ParserErrorDetails::InvalidThisUsage,
+                        line: this_expr.line_number(),
+                    })?
+                }
+
+                match self.resolve_variable("this") {
+                    ResolvedVar::Local(local) => Ok(local.register),
+                    ResolvedVar::Upvalue(upvalue) => {
+                        let dst = self.registers.alloc_temp();
+                        self.emit(Instructions::GetUpvalue, dst, upvalue, 0, this_expr.line_number());
+                        self.registers.free_temp();
+                        Ok(dst)
+                    }
+                    ResolvedVar::Global(_) => Err(ParserError {
+                        error: ParserErrorDetails::InvalidThisUsage,
+                        line: this_expr.line_number(),
+                    })?,
+                }
+            }
+            Expressions::SuperExpression(super_expr) => {
+                let current_class = self.current_class.ok_or_else(|| ParserError {
+                    error: ParserErrorDetails::InvalidSuperUsage,
+                    line: super_expr.line_number(),
+                })?;
+
+                if !current_class.has_superclass {
+                    Err(ParserError {
+                        error: ParserErrorDetails::InvalidSuperUsage,
+                        line: super_expr.line_number(),
+                    })?
+                }
+
+                let super_reg = match self.resolve_variable("super") {
+                    ResolvedVar::Local(local) => {
+                        let dst = self.registers.alloc_temp();
+                        self.emit(Instructions::Move, dst, local.register, 0, super_expr.line_number());
+                        dst
+                    }
+                    ResolvedVar::Upvalue(upvalue) => {
+                        let dst = self.registers.alloc_temp();
+                        self.emit(Instructions::GetUpvalue, dst, upvalue, 0, super_expr.line_number());
+                        dst
+                    }
+                    ResolvedVar::Global(_) => {
+                        Err(ParserError {
+                            error: ParserErrorDetails::InvalidSuperUsage,
+                            line: super_expr.line_number(),
+                        })?
+                    }
+                };
+
+                let name_id = self.heap().alloc(Object::String(super_expr.identifier.token.to_string()));
+                let name_reg = self.load_value(Value::string(name_id), super_expr.line_number());
+
+                self.emit(Instructions::GetSuper, super_reg, super_reg, name_reg, super_expr.line_number());
+
+                Ok(super_reg)
+            }
+            Expressions::CallExpression(call_expr) => {
+                if let Expressions::GetExpression(get_expr) = call_expr.lhs.as_ref() {
+                    let receiver_src = self.compile_expression_force_allocate(&get_expr.lhs)?;
+                    let callee_src = self.registers.alloc_temp();
+                    self.emit(Instructions::Move, callee_src, receiver_src, 0, call_expr.line_number());
+
+                    let num_args = call_expr.arguments.len() as u8;
+
+                    for i in call_expr.arguments.iter() {
+                        self.registers.alloc_temp();
+                        self.compile_expression_force_allocate(i)?;
+                    }
+
+                    self.registers.alloc_temp();
+
+                    let method_name = self.heap().alloc(Object::String(get_expr.rhs.token.to_string()));
+                    let method_name_reg = self.load_value(Value::string(method_name), get_expr.line_number());
+                    self.emit(Instructions::CallMethod, callee_src, method_name_reg, num_args, call_expr.line_number());
+
+                    for _ in 0..num_args {
+                        self.registers.free_temp();
+                    }
+                    self.registers.free_temp();
+
+                    Ok(callee_src)
+                }
+                else {
+                    let callee_src = self.compile_expression_force_allocate(&call_expr.lhs)?;
+
+
+                    let num_args = call_expr.arguments.len() as u8;
+
+                    for i in call_expr.arguments.iter() {
+                        self.registers.alloc_temp();
+                        self.compile_expression_force_allocate(i)?;
+                    }
+
+                    self.emit(Instructions::Call, callee_src, num_args, 0, call_expr.line_number());
+
+                    for _ in 0..num_args {
+                        self.registers.free_temp();
+                    }
+
+
+                    Ok(callee_src)
+                }
+            }
         }
     }
 
@@ -622,7 +742,6 @@ impl<'src> Compiler<'src> {
         match function_kind {
             FunctionKind::Method { is_derived: true } => {
                 compiler.declare_local("this".to_string(), true, true, line)?;
-                compiler.declare_local("super".to_string(), true, true, line)?;
             }
             FunctionKind::Method { is_derived: false } => {
                 compiler.declare_local("this".to_string(), true, true, line)?;
@@ -795,6 +914,98 @@ impl<'src> Compiler<'src> {
 
                 Ok(())
             }
+            Statements::ClassDeclareStatement(class_statement) => {
+                let line = class_statement.ident.line_number();
+                let has_superclass = class_statement.inherited_class.is_some();
+
+                let variable = self.create_variable(&class_statement.ident.token);
+                let class_is_temp = matches!(variable, DeclaredVariable::Global(_));
+                let class_reg = match &variable {
+                    DeclaredVariable::Local(local) => local.register,
+                    DeclaredVariable::Global(_) => self.registers.alloc_temp(),
+                };
+
+                let class_name_id = self.heap().alloc(Object::String(class_statement.ident.token.to_string()));
+                let class_name_const = self.chunk.add_constant(Value::string(class_name_id));
+                self.emit_w16(Instructions::Class, class_reg, class_name_const, line);
+                self.init_variable(variable, class_reg, line)?;
+
+                let enclosing_class = self.current_class;
+                self.current_class = Some(CurrentClass { has_superclass });
+
+                if let Some(superclass) = &class_statement.inherited_class {
+                    if superclass.token == class_statement.ident.token {
+                        Err(ParserError {
+                            error: ParserErrorDetails::InvalidInheritance,
+                            line,
+                        })?
+                    }
+
+                    let super_reg = self.compile_expression(&Expressions::Identifier(superclass.clone()))?;
+
+                    self.scope_depth += 1;
+                    self.declare_local("super".to_string(), true, true, line)?;
+                    let super_local = self.locals.last().unwrap().register;
+
+                    if super_local != super_reg {
+                        self.emit(Instructions::Move, super_local, super_reg, 0, line);
+                    }
+
+                    self.emit(Instructions::Inherit, class_reg, super_local, 0, line);
+                }
+
+                for method in class_statement.functions.iter() {
+                    let method_kind = FunctionKind::Method { is_derived: has_superclass };
+                    let method_line = method.ident.line_number();
+
+                    let (chunk, upvalues) = self.compile_function_body(
+                        &method.ident.token,
+                        &method.args,
+                        &method.statements,
+                        method_kind,
+                        method_line,
+                    )?;
+
+                    dissassemble(&chunk, &method.ident.token);
+
+                    let func = self.heap().alloc(Object::Function(Function {
+                        name: method.ident.token.to_string(),
+                        args_count: method.args.len() as u8,
+                        upvalue_count: upvalues.len() as u8,
+                        chunk,
+                        kind: method_kind,
+                    }));
+
+                    let function_constant = self.chunk.add_constant(Value::function(func));
+                    let method_reg = self.registers.alloc_temp();
+                    self.emit_w16(Instructions::Closure, method_reg, function_constant, method_line);
+                    for uv in upvalues {
+                        self.emit(
+                            Instructions::NOP,
+                            if uv.is_local { 1 } else { 0 },
+                            uv.index,
+                            0,
+                            method_line,
+                        );
+                    }
+
+                    let method_name_id = self.heap().alloc(Object::String(method.ident.token.to_string()));
+                    let method_name_reg = self.load_value(Value::string(method_name_id), method_line);
+                    self.emit(Instructions::DefMethod, class_reg, method_reg, method_name_reg, method_line);
+                    self.registers.free_temp();
+                }
+
+                if has_superclass {
+                    self.end_scope(line);
+                }
+
+                if class_is_temp {
+                    self.registers.free_temp();
+                }
+
+                self.current_class = enclosing_class;
+                Ok(())
+            }
             Statements::ReturnStatement(return_statement) => {
                 if let None = self.enclosing {
                     Err(ParserError {
@@ -826,15 +1037,8 @@ impl<'src> Compiler<'src> {
                         self.emit_return(Instructions::ReturnNil,  0,  return_statement.line_number);
                     }
                 }
-
-
-
                 Ok(())
             }
-            _ => Err(ParserError {
-                error: ParserErrorDetails::Unimplemented,
-                line: 0,
-            })?
         }
     }
 

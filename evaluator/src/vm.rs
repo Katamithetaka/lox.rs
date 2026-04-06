@@ -1,13 +1,13 @@
 use std::{array};
 
 use common::{
-    chunk::Chunk, debug_printer::format_instruction, error::EvaluateError, heap::{Closure, Function, Heap, Object, ObjectId, Upvalue, UpvalueState}, instructions::{Instructions, get_w16, unpack_instruction}, value::{FunctionKind, Value}
+    chunk::Chunk, debug_printer::format_instruction, error::EvaluateError, heap::{BoundMethod, Class, Closure, Function, Heap, Instance, Object, ObjectId, Upvalue, UpvalueState}, instructions::{Instructions, get_w16, unpack_instruction}, value::{FunctionKind, Value}
 };
 
 
 const MAX_FRAMES: usize = 256;
 const STACK_SIZE: usize = 256 * MAX_FRAMES; // 64 frames * 256 registers
-const DEBUG_PRINT_INSTRUCTION: bool = true;
+const DEBUG_PRINT_INSTRUCTION: bool = false;
 
 pub struct CallFrame {
     pub closure: ObjectId,    // 4 — for upvalue access
@@ -89,6 +89,73 @@ impl Vm {
                 Ok(UpvalueState::Open(_))
             )
         });
+    }
+
+    fn object_name_eq(&self, lhs: ObjectId, rhs: ObjectId) -> bool {
+        match (self.heap.get_string(lhs), self.heap.get_string(rhs)) {
+            (Ok(lhs), Ok(rhs)) => lhs == rhs,
+            _ => false,
+        }
+    }
+
+    fn find_method_in_class(&self, class_id: ObjectId, name_id: ObjectId) -> Option<ObjectId> {
+        let class = self.heap.get_class(class_id).ok()?;
+        class
+            .methods
+            .iter()
+            .rfind(|(method_name, _)| self.object_name_eq(*method_name, name_id))
+            .map(|(_, method)| *method)
+    }
+
+    fn find_instance_field(&self, instance_id: ObjectId, name_id: ObjectId) -> Option<Value> {
+        let instance = self.heap.get_instance(instance_id).ok()?;
+        instance
+            .fields
+            .iter()
+            .rfind(|(field_name, _)| self.object_name_eq(*field_name, name_id))
+            .map(|(_, value)| *value)
+    }
+
+    fn set_instance_field(&mut self, instance_id: ObjectId, name_id: ObjectId, value: Value) -> Result<(), EvaluateError> {
+        let existing_idx = {
+            let instance = self.heap.get_instance(instance_id)?;
+            instance
+                .fields
+                .iter()
+                .position(|(field_name, _)| self.object_name_eq(*field_name, name_id))
+        };
+
+        let instance = self.heap.get_instance_mut(instance_id)?;
+        if let Some(idx) = existing_idx {
+            instance.fields[idx].1 = value;
+        } else {
+            instance.fields.push((name_id, value));
+        }
+        Ok(())
+    }
+
+    fn set_class_method(&mut self, class_id: ObjectId, name_id: ObjectId, closure_id: ObjectId) -> Result<(), EvaluateError> {
+        let existing_idx = {
+            let class = self.heap.get_class(class_id)?;
+            class
+                .methods
+                .iter()
+                .position(|(method_name, _)| self.object_name_eq(*method_name, name_id))
+        };
+
+        let class = self.heap.get_class_mut(class_id)?;
+        if let Some(idx) = existing_idx {
+            class.methods[idx].1 = closure_id;
+        } else {
+            class.methods.push((name_id, closure_id));
+        }
+        Ok(())
+    }
+
+    fn shift_call_args_right(&mut self, args_start: usize, args_count: usize) {
+        for i in (0..args_count).rev() {
+            self.stack[args_start + i + 1] = self.stack[args_start + i];
+        }
     }
 
     #[allow(unused_mut, unused)]
@@ -175,7 +242,7 @@ impl Vm {
 
         macro_rules! reg_range {
             ($begin: expr, $end: expr) => {
-                &self.stack[base + $begin as usize..(base as usize + $begin as usize + $end as usize) ]
+                &self.stack[base + $begin as usize..base + $end as usize]
 
             }
         }
@@ -196,6 +263,118 @@ impl Vm {
             ($r:expr) => {
                 *global!($r).as_mut().ok_or_else(|| EvaluateError::UndefinedVariable)?
             };
+        }
+
+        macro_rules! invoke_call {
+            ($src:expr, $num_args:expr) => {{
+                let v = reg!($src);
+                if v.is_global_function() {
+                    let arguments = reg_range!($src + 1, $src + $num_args + 1).to_vec();
+                    let f = self.heap.get_global_function(v.unwrap_gc())?;
+                    let v = (f.call)(&arguments, &mut self.stack[..], &mut self.heap);
+                    reg!($src) = v;
+                }
+                else if v.is_closure() {
+                    let c = self.heap.get_closure(v.unwrap_gc())?;
+                    let f = self.heap.get_function(c.function)?;
+
+                    if f.args_count != $num_args {
+                        return Err(EvaluateError::InvalidArgCount);
+                    }
+
+                    save_frame!();
+
+
+                    self.frames.push(CallFrame {
+                        closure: v.unwrap_gc(),
+                        function: c.function,
+                        ip: 0,
+                        base: (base + $src  as usize) as u32 + 1,
+                        call_dst: $src,
+                        args_count: $num_args
+                    });
+
+                    load_frame_with_func!(f);
+
+                }
+                else if v.is_bound_method() {
+                    let bound = self.heap.get_bound_method(v.as_bound_method()?)?;
+                    let closure_id = bound.method;
+                    let receiver = bound.receiver;
+
+                    let (function_id, args_count) = {
+                        let closure = self.heap.get_closure(closure_id)?;
+                        let function = self.heap.get_function(closure.function)?;
+                        (closure.function, function.args_count)
+                    };
+
+                    if args_count != $num_args {
+                        return Err(EvaluateError::InvalidArgCount);
+                    }
+
+                    let args_start = base + $src as usize + 1;
+                    self.shift_call_args_right(args_start, $num_args as usize);
+                    self.stack[args_start] = receiver;
+
+                    save_frame!();
+
+                    self.frames.push(CallFrame {
+                        closure: closure_id,
+                        function: function_id,
+                        ip: 0,
+                        base: (base + $src as usize) as u32 + 1,
+                        call_dst: $src,
+                        args_count: $num_args,
+                    });
+
+                    let function = self.heap.get_function(function_id)?;
+                    load_frame_with_func!(function);
+                }
+                else if v.is_class() {
+                    let class_id = v.as_class()?;
+                    let instance_id = self.heap.alloc(Object::Instance(Instance {
+                        class: class_id,
+                        fields: vec![],
+                    }));
+                    reg!($src) = Value::instance(instance_id);
+
+                    let init_name = self.heap.alloc(Object::String("init".to_string()));
+                    if let Some(method_id) = self.find_method_in_class(class_id, init_name) {
+                        let (function_id, args_count) = {
+                            let closure = self.heap.get_closure(method_id)?;
+                            let function = self.heap.get_function(closure.function)?;
+                            (closure.function, function.args_count)
+                        };
+
+                        if args_count != $num_args {
+                            return Err(EvaluateError::InvalidArgCount);
+                        }
+
+                        let args_start = base + $src as usize + 1;
+                        self.shift_call_args_right(args_start, $num_args as usize);
+                        self.stack[args_start] = Value::instance(instance_id);
+
+                        save_frame!();
+
+                        self.frames.push(CallFrame {
+                            closure: method_id,
+                            function: function_id,
+                            ip: 0,
+                            base: (base + $src as usize) as u32 + 1,
+                            call_dst: $src,
+                            args_count: $num_args,
+                        });
+
+                        let function = self.heap.get_function(function_id)?;
+                        load_frame_with_func!(function);
+                    } else if $num_args != 0 {
+                        return Err(EvaluateError::InvalidArgCount);
+                    }
+                }
+                else {
+                    return Err(EvaluateError::InvalidValueType(v.as_debug_type()));
+                }
+            }};
         }
 
         load_frame!();
@@ -327,6 +506,90 @@ impl Vm {
                     reg!(dist) = global_ref!(global)
                 }
 
+                // Class / instance
+
+                (Instructions::Class, ..) => {
+                    let (_, dst, name_idx) = get_w16(instruction);
+                    let name_value = constant!(name_idx);
+                    let name = name_value.fetch_string(&self.heap)?.to_string();
+                    let class_id = self.heap.alloc(Object::Class(Class {
+                        name,
+                        methods: vec![],
+                        parent: None,
+                    }));
+                    reg!(dst) = Value::class(class_id);
+                }
+
+                (Instructions::GetField, dst, object_reg, name_reg) => {
+                    let object = reg!(object_reg);
+                    let name_id = reg!(name_reg).as_string()?;
+
+                    if object.is_instance() {
+                        let instance_id = object.as_instance()?;
+                        if let Some(field) = self.find_instance_field(instance_id, name_id) {
+                            reg!(dst) = field;
+                        } else {
+                            let class_id = self.heap.get_instance(instance_id)?.class;
+                            if let Some(method) = self.find_method_in_class(class_id, name_id) {
+                                let bound_id = self.heap.alloc(Object::BoundMethod(BoundMethod {
+                                    receiver: object,
+                                    method,
+                                }));
+                                reg!(dst) = Value::bound_method(bound_id);
+                            } else {
+                                return Err(EvaluateError::UndefinedVariable);
+                            }
+                        }
+                    } else {
+                        return Err(EvaluateError::InvalidValueType(object.as_debug_type()));
+                    }
+                }
+
+                (Instructions::SetField, object_reg, name_reg, value_reg) => {
+                    let object = reg!(object_reg);
+                    if !object.is_instance() {
+                        return Err(EvaluateError::InvalidValueType(object.as_debug_type()));
+                    }
+
+                    let instance_id = object.as_instance()?;
+                    let name_id = reg!(name_reg).as_string()?;
+                    let value = reg!(value_reg);
+                    self.set_instance_field(instance_id, name_id, value)?;
+                }
+
+                (Instructions::DefMethod, class_reg, method_reg, name_reg) => {
+                    let class_id = reg!(class_reg).as_class()?;
+                    let method_id = reg!(method_reg).as_closure()?;
+                    let name_id = reg!(name_reg).as_string()?;
+                    self.set_class_method(class_id, name_id, method_id)?;
+                }
+
+                (Instructions::Inherit, subclass_reg, superclass_reg, _) => {
+                    let subclass_id = reg!(subclass_reg).as_class()?;
+                    let superclass_id = reg!(superclass_reg).as_class()?;
+
+                    let inherited_methods = self.heap.get_class(superclass_id)?.methods.clone();
+                    let subclass = self.heap.get_class_mut(subclass_id)?;
+                    subclass.parent = Some(superclass_id);
+                    subclass.methods.extend(inherited_methods);
+                }
+
+                (Instructions::GetSuper, dst, super_reg, name_reg) => {
+                    let super_class_id = reg!(super_reg).as_class()?;
+                    let name_id = reg!(name_reg).as_string()?;
+
+                    if let Some(method) = self.find_method_in_class(super_class_id, name_id) {
+                        let receiver = self.stack[base];
+                        let bound_id = self.heap.alloc(Object::BoundMethod(BoundMethod {
+                            receiver,
+                            method,
+                        }));
+                        reg!(dst) = Value::bound_method(bound_id);
+                    } else {
+                        return Err(EvaluateError::UndefinedVariable);
+                    }
+                }
+
 
                 // Upvalues
 
@@ -388,38 +651,54 @@ impl Vm {
                 // Call
 
                 (Instructions::Call, src, num_args, _) => {
-                    let v = reg!(src);
-                    if v.is_global_function() {
-                        let arguments = reg_range!(src + 1, src + num_args + 1).to_vec();
-                        let f = self.heap.get_global_function(v.unwrap_gc())?;
-                        let v = (f.call)(&arguments, &mut self.stack[..], &mut self.heap);
-                        reg!(src) = v;
-                    }
-                    else if v.is_closure() {
-                        let c = self.heap.get_closure(v.unwrap_gc())?;
-                        let f = self.heap.get_function(c.function)?;
+                    invoke_call!(src, num_args);
+                }
 
-                        if f.args_count != num_args {
-                            return Err(EvaluateError::InvalidArgCount);
+                (Instructions::CallMethod, src, name_reg, num_args) => {
+                    let receiver = reg!(src);
+                    let name_id = reg!(name_reg).as_string()?;
+
+                    if !receiver.is_instance() {
+                        return Err(EvaluateError::InvalidValueType(receiver.as_debug_type()));
+                    }
+
+                    let instance_id = receiver.as_instance()?;
+                    if let Some(field_value) = self.find_instance_field(instance_id, name_id) {
+                        reg!(src) = field_value;
+                        invoke_call!(src, num_args);
+                    } else {
+                        let class_id = self.heap.get_instance(instance_id)?.class;
+                        if let Some(method_id) = self.find_method_in_class(class_id, name_id) {
+                            let (function_id, args_count) = {
+                                let closure = self.heap.get_closure(method_id)?;
+                                let function = self.heap.get_function(closure.function)?;
+                                (closure.function, function.args_count)
+                            };
+
+                            if args_count != num_args {
+                                return Err(EvaluateError::InvalidArgCount);
+                            }
+
+                            let args_start = base + src as usize + 1;
+                            self.shift_call_args_right(args_start, num_args as usize);
+                            self.stack[args_start] = receiver;
+
+                            save_frame!();
+
+                            self.frames.push(CallFrame {
+                                closure: method_id,
+                                function: function_id,
+                                ip: 0,
+                                base: (base + src as usize) as u32 + 1,
+                                call_dst: src,
+                                args_count: num_args,
+                            });
+
+                            let function = self.heap.get_function(function_id)?;
+                            load_frame_with_func!(function);
+                        } else {
+                            return Err(EvaluateError::UndefinedVariable);
                         }
-
-                        save_frame!();
-
-
-                        self.frames.push(CallFrame {
-                            closure: v.unwrap_gc(),
-                            function: c.function,
-                            ip: 0,
-                            base: (base + src  as usize) as u32 + 1,
-                            call_dst: src,
-                            args_count: num_args
-                        });
-
-                        load_frame_with_func!(f);
-
-                    }
-                    else {
-                        return Err(EvaluateError::InvalidValueType(v.as_debug_type()));
                     }
                 }
 

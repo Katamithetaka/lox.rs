@@ -33,6 +33,7 @@ pub enum ValueDebugType {
     GlobalFn(u32),
     Class(u32),
     Instance(u32),
+    BoundMethod(u32),
 
     Cell(u32),
 }

@@ -140,8 +140,8 @@ pub fn format_instruction(instruction: u32) -> String {
             format!("{} r{a} r[{}..{}]", format_name("OP_CALL"), a + 1, a + b + 1)
         },
         Instructions::CallMethod => {
-            let (_, a, b, _) = unpack_instruction(instruction);
-            format!("{} r{a} r[{}..{}]", format_name("OP_CALL_METHOD"), a + 1, a + b + 1)
+            let (_, method, a, b) = unpack_instruction(instruction);
+            format!("{} r{method} r{a} r[{}..{}]", format_name("OP_CALL_METHOD"), a + 1, a + b + 1)
         },
         Instructions::Return => {
             let (_, r, _, _) = unpack_instruction(instruction);

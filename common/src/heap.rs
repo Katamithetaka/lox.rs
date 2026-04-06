@@ -18,9 +18,21 @@ pub struct Closure {
     pub upvalues: Vec<ObjectId>
 }
 
-pub type Class = ();
-pub type Instance = ();
-pub type BoundMethod = ();
+pub struct Class {
+    pub name: String,
+    pub methods: Vec<(ObjectId, ObjectId)>,
+    pub parent: Option<ObjectId>,
+}
+
+pub struct Instance {
+    pub class: ObjectId,
+    pub fields: Vec<(ObjectId, Value)>,
+}
+
+pub struct BoundMethod {
+    pub receiver: Value,
+    pub method: ObjectId,
+}
 
 pub enum UpvalueState {
     Open(u32),
@@ -102,6 +114,51 @@ impl Heap {
             Object::GlobalFunction(s) => Some(s),
             _ => None
         }.ok_or_else(|| EvaluateError::InvalidHeapType)
+    }
+
+    #[inline]
+    pub fn get_class(&self, id: ObjectId) -> Result<&Class, EvaluateError> {
+        match self.get(id) {
+            Object::Class(s) => Some(s),
+            _ => None,
+        }
+        .ok_or_else(|| EvaluateError::InvalidHeapType)
+    }
+
+    #[inline]
+    pub fn get_class_mut(&mut self, id: ObjectId) -> Result<&mut Class, EvaluateError> {
+        match self.get_mut(id) {
+            Object::Class(s) => Some(s),
+            _ => None,
+        }
+        .ok_or_else(|| EvaluateError::InvalidHeapType)
+    }
+
+    #[inline]
+    pub fn get_instance(&self, id: ObjectId) -> Result<&Instance, EvaluateError> {
+        match self.get(id) {
+            Object::Instance(s) => Some(s),
+            _ => None,
+        }
+        .ok_or_else(|| EvaluateError::InvalidHeapType)
+    }
+
+    #[inline]
+    pub fn get_instance_mut(&mut self, id: ObjectId) -> Result<&mut Instance, EvaluateError> {
+        match self.get_mut(id) {
+            Object::Instance(s) => Some(s),
+            _ => None,
+        }
+        .ok_or_else(|| EvaluateError::InvalidHeapType)
+    }
+
+    #[inline]
+    pub fn get_bound_method(&self, id: ObjectId) -> Result<&BoundMethod, EvaluateError> {
+        match self.get(id) {
+            Object::BoundMethod(s) => Some(s),
+            _ => None,
+        }
+        .ok_or_else(|| EvaluateError::InvalidHeapType)
     }
 
     #[inline]

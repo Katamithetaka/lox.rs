@@ -31,6 +31,7 @@ const TAG_GLOBAL_FN:   u64 = SIGN_BIT | QNAN | 3;
 const TAG_CLASS:       u64 = SIGN_BIT | QNAN | 4;
 const TAG_INSTANCE:    u64 = SIGN_BIT | QNAN | 5;
 const TAG_CELL:        u64 = SIGN_BIT | QNAN | 6;
+const TAG_BOUND_METHOD:u64 = SIGN_BIT | QNAN | 7;
 const IDX_SHIFT: u64 = 3;
 
 impl Value {
@@ -116,6 +117,9 @@ impl Value {
 
     #[inline(always)]
     pub fn cell(gc: ObjectId) -> Self     { Self::object_id(TAG_CELL, gc) }
+
+    #[inline(always)]
+    pub fn bound_method(gc: ObjectId) -> Self { Self::object_id(TAG_BOUND_METHOD, gc) }
 
     #[inline(always)]
     pub fn tag(self) -> u64 {
@@ -241,6 +245,14 @@ impl Value {
         }
     }
 
+    #[inline(always)]
+    pub fn is_bound_method(self) -> bool { self.tag() == TAG_BOUND_METHOD }
+
+    #[inline]
+    pub fn as_bound_method(self) -> Result<ObjectId, EvaluateError> {
+        self.is_bound_method().then(|| self.as_object_id()).ok_or_else(|| self.invalid_value_type())
+    }
+
     pub fn unwrap_gc(self) -> ObjectId { self.as_object_id() }
 
     pub fn as_debug_type(self) -> ValueDebugType {
@@ -267,6 +279,7 @@ impl Value {
             _ if self.is_function() => ValueDebugType::Function(gc.0),
             _ if self.is_class() => ValueDebugType::Class(gc.0),
             _ if self.is_instance() => ValueDebugType::Instance(gc.0),
+            _ if self.is_bound_method() => ValueDebugType::BoundMethod(gc.0),
             _ if self.is_cell() => ValueDebugType::Cell(gc.0),
             _ if self.is_global_function() => ValueDebugType::GlobalFn(gc.0),
 
@@ -299,11 +312,24 @@ impl Value {
                 Object::String(s) => s.to_string(),
                 Object::Function(n) => format!("<fn {}>", n.name),
                 Object::Closure(closure) => format!("<fn {}>", heap.get_function(closure.function).unwrap().name),
-                Object::Class(_) => todo!(),
-                Object::Instance(_) => todo!(),
-                Object::BoundMethod(_) => todo!(),
-                Object::Upvalue(_) => todo!(),
-                Object::GlobalFunction(_) => todo!(),
+                Object::Class(class) => class.name.clone(),
+                Object::Instance(instance) => {
+                    let class_name = heap
+                        .get_class(instance.class)
+                        .map(|c| c.name.clone())
+                        .unwrap_or_else(|_| "<instance>".to_string());
+                    format!("{} instance", class_name)
+                }
+                Object::BoundMethod(bound) => {
+                    let method_name = heap
+                        .get_closure(bound.method)
+                        .and_then(|c| heap.get_function(c.function))
+                        .map(|f| f.name.clone())
+                        .unwrap_or_else(|_| "<method>".to_string());
+                    format!("<fn {}>", method_name)
+                }
+                Object::Upvalue(_) => "<upvalue>".to_string(),
+                Object::GlobalFunction(global_fn) => format!("<native fn {}>", global_fn.name),
             }
         }
     }
