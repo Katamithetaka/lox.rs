@@ -6,3 +6,4 @@ edition = "2024"
 [dependencies]
 ast_parser = { version = "0.1.0", path = "../ast_parser" }
 common = { version = "0.1.0", path = "../common" }
+optimizer = { version = "0.1.0", path = "../optimizer" }

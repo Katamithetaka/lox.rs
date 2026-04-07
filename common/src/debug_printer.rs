@@ -60,6 +60,38 @@ pub fn format_instruction(instruction: u32) -> String {
             let (_, dst, a, _) = unpack_instruction(instruction);
             format_unary("OP_DIV", dst, a)
         },
+        Instructions::AddI8 => {
+            let (_, dst, src, imm) = unpack_instruction(instruction);
+            format!("{} r{dst} r{src} i{}", format_name("OP_ADD_I8"), u8::cast_signed(imm))
+        },
+        Instructions::SubI8 => {
+            let (_, dst, src, imm) = unpack_instruction(instruction);
+            format!("{} r{dst} r{src} i{}", format_name("OP_SUB_I8"), u8::cast_signed(imm))
+        },
+        Instructions::MulI8 => {
+            let (_, dst, src, imm) = unpack_instruction(instruction);
+            format!("{} r{dst} r{src} i{}", format_name("OP_MUL_I8"), u8::cast_signed(imm))
+        },
+        Instructions::DivI8 => {
+            let (_, dst, src, imm) = unpack_instruction(instruction);
+            format!("{} r{dst} r{src} i{}", format_name("OP_DIV_I8"), u8::cast_signed(imm))
+        },
+        Instructions::AddI16Assign => {
+            let (_, dst, imm) = get_w16(instruction);
+            format!("{} r{dst} i{}", format_name("OP_ADD_I16_ASSIGN"), u16::cast_signed(imm))
+        },
+        Instructions::SubI16Assign => {
+            let (_, dst, imm) = get_w16(instruction);
+            format!("{} r{dst} i{}", format_name("OP_SUB_I16_ASSIGN"), u16::cast_signed(imm))
+        },
+        Instructions::MulI16Assign => {
+            let (_, dst, imm) = get_w16(instruction);
+            format!("{} r{dst} i{}", format_name("OP_MUL_I16_ASSIGN"), u16::cast_signed(imm))
+        },
+        Instructions::DivI16Assign => {
+            let (_, dst, imm) = get_w16(instruction);
+            format!("{} r{dst} i{}", format_name("OP_DIV_I16_ASSIGN"), u16::cast_signed(imm))
+        },
         Instructions::Neg => {
             let (_, dst, a, _) = unpack_instruction(instruction);
             format_unary("OP_NEG", dst, a)
@@ -135,9 +167,14 @@ pub fn format_instruction(instruction: u32) -> String {
             format!("{} r{dst} g{global}", format_name("OP_CLOSURE"))
         },
         Instructions::Call => {
-            let (_, a, b, _) = unpack_instruction(instruction);
+            let (_, a, b, c) = unpack_instruction(instruction);
 
-            format!("{} r{a} r[{}..{}]", format_name("OP_CALL"), a + 1, a + b + 1)
+            format!("{} r{a} r[{}..{}] -> r{c}", format_name("OP_CALL"), c + 1, c + b + 1)
+        },
+        Instructions::CallGlobal => {
+            let (_, g, b, c) = unpack_instruction(instruction);
+
+            format!("{} g{g} r[{}..{}] -> r{c}", format_name("OP_CALL_GLOBAL"), c + 1, c + b + 1)
         },
         Instructions::CallMethod => {
             let (_, method, a, b) = unpack_instruction(instruction);

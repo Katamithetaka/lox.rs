@@ -1,5 +1,6 @@
 use ast_parser::{expressions::{Expressions, LineNumber, prelude::{BinaryOp, EqualityOp, Identifier, Literal, LogicalExpression, LogicalOp, RelationalOp, UnaryOp}}, scanner::TokenValue, statements::{Statements, prelude::IfStatement}};
 use common::{chunk::Chunk, constant_index_type, debug_printer::dissassemble, error::{EvaluateError, ParserError, ParserErrorDetails, ProgramError}, global_index_type, heap::{Function, Heap, Object}, instructions::{Instructions, encode, encode_w16,}, keywords::Keyword, line_type, tokens::TokenKind, value::{FunctionKind, Value}};
+use optimizer::optimize_chunk;
 
 use crate::{global_table::GlobalTable, register_allocator::RegisterAllocator};
 
@@ -66,6 +67,46 @@ pub enum DeclaredVariable {
 }
 
 impl<'src> Compiler<'src> {
+    fn extract_integer_literal_i16<'a>(expression: &Expressions<'a>) -> Option<i16> {
+        if let Expressions::Literal(literal) = expression {
+            if let TokenValue::Number(n) = &literal.token.value {
+                if *n == (*n as i16) as f64 {
+                    return Some(*n as i16);
+                }
+            }
+        }
+        None
+    }
+
+    fn extract_integer_literal_i8<'a>(expression: &Expressions<'a>) -> Option<i8> {
+        if let Expressions::Literal(literal) = expression {
+            if let TokenValue::Number(n) = &literal.token.value {
+                if *n == (*n as i8) as f64 {
+                    return Some(*n as i8);
+                }
+            }
+        }
+        None
+    }
+
+    fn i8_arith_instruction(op: BinaryOp) -> Instructions {
+        match op {
+            BinaryOp::Plus => Instructions::AddI8,
+            BinaryOp::Minus => Instructions::SubI8,
+            BinaryOp::Star => Instructions::MulI8,
+            BinaryOp::Slash => Instructions::DivI8,
+        }
+    }
+
+    fn i16_assign_instruction(op: BinaryOp) -> Instructions {
+        match op {
+            BinaryOp::Plus => Instructions::AddI16Assign,
+            BinaryOp::Minus => Instructions::SubI16Assign,
+            BinaryOp::Star => Instructions::MulI16Assign,
+            BinaryOp::Slash => Instructions::DivI16Assign,
+        }
+    }
+
     pub fn new(source: &'src str, name: &'src str, heap: *mut Heap, global_table: *mut GlobalTable) -> Self {
         Self {
             chunk: Chunk::new(),
@@ -291,6 +332,125 @@ impl<'src> Compiler<'src> {
         return dist;
     }
 
+    pub fn compile_literal_into(&mut self, literal: &Literal, dst: u8) {
+        let line = literal.line_number();
+        if literal.token.token == TokenKind::Keyword(Keyword::True) {
+            self.emit(Instructions::LoadBool, dst, 1, 0, line);
+        }
+        else if literal.token.token == TokenKind::Keyword(Keyword::False) {
+            self.emit(Instructions::LoadBool, dst, 0, 0, line);
+        }
+        else {
+            match &literal.token.value {
+                TokenValue::Null => {
+                    self.emit(Instructions::LoadNil, dst, 1, 0, line);
+                },
+                TokenValue::Number(n) => {
+                    if *n == (*n as i16) as f64 {
+                        self.emit_w16(Instructions::LoadInt, dst, i16::cast_unsigned(*n as i16), line);
+                    }
+                    else {
+                        let constant = self.chunk.add_constant(Value::number(*n));
+                        self.emit_w16(Instructions::LoadConst, dst, constant, line);
+                    }
+                },
+                TokenValue::String(cow) => {
+                    let object_id = self.heap().alloc(Object::String(cow.to_string()));
+                    let constant = self.chunk.add_constant(Value::string(object_id));
+                    self.emit_w16(Instructions::LoadConst, dst, constant, line);
+                },
+            }
+        }
+    }
+
+    pub fn compile_expression_preferred<'a>(&mut self, expression: &Expressions<'a>, preferred: u8) -> Result<u8, ProgramError> {
+        match expression {
+            Expressions::Literal(literal) => {
+                self.compile_literal_into(literal, preferred);
+                Ok(preferred)
+            }
+            Expressions::Group(group) => self.compile_expression_preferred(&group.expr, preferred),
+            Expressions::Identifier(identifier) => {
+                match self.resolve_variable(&identifier.token) {
+                    ResolvedVar::Local(local) => {
+                        if !local.is_readable {
+                            return Err(ParserError { error: ParserErrorDetails::InvalidAssignementTarget, line: identifier.line_number() })?
+                        }
+                        if local.register != preferred {
+                            self.emit(Instructions::Move, preferred, local.register, 0, identifier.line_number());
+                        }
+                        Ok(preferred)
+                    }
+                    ResolvedVar::Upvalue(upvalue) => {
+                        self.emit(Instructions::GetUpvalue, preferred, upvalue, 0, identifier.line_number());
+                        Ok(preferred)
+                    }
+                    ResolvedVar::Global(global) => {
+                        let global = global.ok_or_else(|| EvaluateError::UndefinedVariable)?;
+                        self.emit_w16(Instructions::GetGlobal, preferred, global, identifier.line_number());
+                        Ok(preferred)
+                    }
+                }
+            }
+            Expressions::UnaryExpression(unary) => {
+                let right = self.compile_expression(&unary.rhs)?;
+                let op = match unary.op {
+                    UnaryOp::Bang => Instructions::Not,
+                    UnaryOp::Minus => Instructions::Neg,
+                };
+                self.emit(op, preferred, right, 0, unary.line_number());
+                Ok(preferred)
+            }
+            Expressions::BinaryExpression(binary) => {
+                if let Some(i8_imm) = Self::extract_integer_literal_i8(&binary.rhs) {
+                    let lhs = self.compile_expression(&binary.lhs)?;
+                    let op = Self::i8_arith_instruction(binary.op);
+                    self.emit(op, preferred, lhs, i8::cast_unsigned(i8_imm), binary.line_number());
+                } else {
+                    let lhs = self.compile_expression(&binary.lhs)?;
+                    let rhs = self.compile_expression(&binary.rhs)?;
+                    let op = match binary.op {
+                        BinaryOp::Plus => Instructions::Add,
+                        BinaryOp::Minus => Instructions::Sub,
+                        BinaryOp::Star => Instructions::Mul,
+                        BinaryOp::Slash => Instructions::Div,
+                    };
+                    self.emit(op, preferred, lhs, rhs, binary.line_number());
+                }
+                Ok(preferred)
+            }
+            Expressions::EqualityExpression(binary) => {
+                let lhs = self.compile_expression(&binary.lhs)?;
+                let rhs = self.compile_expression(&binary.rhs)?;
+                let op = match binary.op {
+                    EqualityOp::EqualEqual => Instructions::Eq,
+                    EqualityOp::BangEqual => Instructions::Neq,
+                };
+                self.emit(op, preferred, lhs, rhs, binary.line_number());
+                Ok(preferred)
+            }
+            Expressions::RelationalExpression(binary) => {
+                let lhs = self.compile_expression(&binary.lhs)?;
+                let rhs = self.compile_expression(&binary.rhs)?;
+                let op = match binary.op {
+                    RelationalOp::Less => Instructions::Lt,
+                    RelationalOp::LessEqual => Instructions::Lte,
+                    RelationalOp::Greater => Instructions::Gt,
+                    RelationalOp::GreaterEqual => Instructions::Gte,
+                };
+                self.emit(op, preferred, lhs, rhs, binary.line_number());
+                Ok(preferred)
+            }
+            _ => {
+                let src = self.compile_expression(expression)?;
+                if src != preferred {
+                    self.emit(Instructions::Move, preferred, src, 0, expression.line_number());
+                }
+                Ok(preferred)
+            }
+        }
+    }
+
     pub fn compile_if_statement<'a>(&mut self, statement: &'src IfStatement<'a>) -> Result<(), ProgramError> {
 
         let mut branch_begins = vec![];
@@ -364,7 +524,9 @@ impl<'src> Compiler<'src> {
                 };
 
                 let r = self.registers.alloc_temp();
-                self.emit(Instructions::Move, r, local.register, 0, identifier.line);
+                if r != local.register {
+                    self.emit(Instructions::Move, r, local.register, 0, identifier.line);
+                }
                 self.registers.free_temp();
                 Ok(r)
             }
@@ -423,14 +585,22 @@ impl<'src> Compiler<'src> {
                 Ok(dist)
             }
             Expressions::BinaryExpression(binary) => {
-
-                let op = match binary.op {
-                    BinaryOp::Plus => Instructions::Add,
-                    BinaryOp::Minus => Instructions::Sub,
-                    BinaryOp::Star => Instructions::Mul,
-                    BinaryOp::Slash => Instructions::Div
-                };
-                self.compile_binary_expression(op, &binary.lhs, &binary.rhs, binary.line_number())
+                if let Some(i8_imm) = Self::extract_integer_literal_i8(&binary.rhs) {
+                    let dist = self.registers.alloc_temp();
+                    let lhs = self.compile_expression(&binary.lhs)?;
+                    let op = Self::i8_arith_instruction(binary.op);
+                    self.emit(op, dist, lhs, i8::cast_unsigned(i8_imm), binary.line_number());
+                    self.registers.free_temp();
+                    Ok(dist)
+                } else {
+                    let op = match binary.op {
+                        BinaryOp::Plus => Instructions::Add,
+                        BinaryOp::Minus => Instructions::Sub,
+                        BinaryOp::Star => Instructions::Mul,
+                        BinaryOp::Slash => Instructions::Div
+                    };
+                    self.compile_binary_expression(op, &binary.lhs, &binary.rhs, binary.line_number())
+                }
 
             }
             Expressions::EqualityExpression(binary) => {
@@ -455,6 +625,40 @@ impl<'src> Compiler<'src> {
             }
             Expressions::AssignmentExpression(binary) => {
                 let line = binary.line_number();
+
+                if let Expressions::BinaryExpression(rhs_binary) = binary.rhs.as_ref() {
+                    if let Expressions::Identifier(rhs_lhs_ident) = rhs_binary.lhs.as_ref() {
+                        if rhs_lhs_ident.token == binary.lhs.token {
+                            if let Some(i16_imm) = Self::extract_integer_literal_i16(&rhs_binary.rhs) {
+                                let op = Self::i16_assign_instruction(rhs_binary.op);
+                                return match self.resolve_variable(&binary.lhs.token) {
+                                    ResolvedVar::Local(local) => {
+                                        self.emit_w16(op, local.register, i16::cast_unsigned(i16_imm), line);
+                                        Ok(local.register)
+                                    }
+                                    ResolvedVar::Upvalue(upvalue) => {
+                                        let dst = self.registers.alloc_temp();
+                                        self.emit(Instructions::GetUpvalue, dst, upvalue, 0, line);
+                                        self.emit_w16(op, dst, i16::cast_unsigned(i16_imm), line);
+                                        self.emit(Instructions::SetUpvalue, upvalue, dst, 0, line);
+                                        self.registers.free_temp();
+                                        Ok(dst)
+                                    }
+                                    ResolvedVar::Global(global) => {
+                                        let global = global.ok_or_else(|| EvaluateError::UndefinedVariable)?;
+                                        let dst = self.registers.alloc_temp();
+                                        self.emit_w16(Instructions::GetGlobal, dst, global, line);
+                                        self.emit_w16(op, dst, i16::cast_unsigned(i16_imm), line);
+                                        self.emit_w16(Instructions::SetGlobal, dst, global, line);
+                                        self.registers.free_temp();
+                                        Ok(dst)
+                                    }
+                                };
+                            }
+                        }
+                    }
+                }
+
                 self.registers.alloc_temp();
                 let right = self.compile_expression(&binary.rhs)?;
                 self.registers.free_temp();
@@ -556,16 +760,15 @@ impl<'src> Compiler<'src> {
                 if let Expressions::GetExpression(get_expr) = call_expr.lhs.as_ref() {
                     let receiver_src = self.compile_expression_force_allocate(&get_expr.lhs)?;
                     let callee_src = self.registers.alloc_temp();
-                    self.emit(Instructions::Move, callee_src, receiver_src, 0, call_expr.line_number());
+                    if callee_src != receiver_src {
+                        self.emit(Instructions::Move, callee_src, receiver_src, 0, call_expr.line_number());
+                    }
 
                     let num_args = call_expr.arguments.len() as u8;
 
                     for i in call_expr.arguments.iter() {
                         let target = self.registers.alloc_temp();
-                        let src = self.compile_expression(i)?;
-                        if src != target {
-                            self.emit(Instructions::Move, target, src, 0, call_expr.line_number());
-                        }
+                        self.compile_expression_preferred(i, target)?;
                     }
 
                     let method_name_reg = self.registers.alloc_temp();
@@ -583,29 +786,66 @@ impl<'src> Compiler<'src> {
                     Ok(callee_src)
                 }
                 else {
-                    let raw_callee = self.compile_expression_force_allocate(&call_expr.lhs)?;
-                    let callee_src = self.registers.alloc_temp();
-                    self.emit(Instructions::Move, callee_src, raw_callee, 0, call_expr.line_number());
+                    let line = call_expr.line_number();
+                    let mut global_callee_u8: Option<u8> = None;
+                    let mut callee_is_temp = false;
 
+                    let callee_src = if let Expressions::Identifier(identifier) = call_expr.lhs.as_ref() {
+                        match self.resolve_variable(&identifier.token) {
+                            ResolvedVar::Local(local) => {
+                                if !local.is_readable {
+                                    return Err(ParserError {
+                                        error: ParserErrorDetails::InvalidAssignementTarget,
+                                        line: identifier.line_number(),
+                                    })?;
+                                }
+                                local.register
+                            }
+                            ResolvedVar::Global(Some(global)) if global <= u8::MAX as u16 => {
+                                global_callee_u8 = Some(global as u8);
+                                0
+                            }
+                            _ => {
+                                let raw_callee = self.compile_expression_force_allocate(&call_expr.lhs)?;
+                                let callee_src = self.registers.alloc_temp();
+                                self.emit(Instructions::Move, callee_src, raw_callee, 0, line);
+                                callee_is_temp = true;
+                                callee_src
+                            }
+                        }
+                    }
+                    else {
+                        let raw_callee = self.compile_expression_force_allocate(&call_expr.lhs)?;
+                        let callee_src = self.registers.alloc_temp();
+                        self.emit(Instructions::Move, callee_src, raw_callee, 0, line);
+                        callee_is_temp = true;
+                        callee_src
+                    };
 
+                    let ret = if callee_is_temp {
+                        callee_src
+                    } else {
+                        self.registers.alloc_temp()
+                    };
                     let num_args = call_expr.arguments.len() as u8;
 
                     for i in call_expr.arguments.iter() {
                         let target = self.registers.alloc_temp();
-                        let src = self.compile_expression(i)?;
-                        if src != target {
-                            self.emit(Instructions::Move, target, src, 0, call_expr.line_number());
-                        }
+                        self.compile_expression_preferred(i, target)?;
                     }
 
-                    self.emit(Instructions::Call, callee_src, num_args, 0, call_expr.line_number());
+                    if let Some(global) = global_callee_u8 {
+                        self.emit(Instructions::CallGlobal, global, num_args, ret, line);
+                    } else {
+                        self.emit(Instructions::Call, callee_src, num_args, ret, line);
+                    }
 
                     for _ in 0..num_args {
                         self.registers.free_temp();
                     }
 
 
-                    Ok(callee_src)
+                    Ok(ret)
                 }
             }
         }
@@ -690,7 +930,9 @@ impl<'src> Compiler<'src> {
                     return Err(ParserError { error: ParserErrorDetails::InvalidAssignementTarget, line: line })?
                 };
 
-                self.emit(Instructions::Move, local.register, r, 0, line);
+                if local.register != r {
+                    self.emit(Instructions::Move, local.register, r, 0, line);
+                }
             },
             ResolvedVar::Upvalue(upvalue) => {
                 self.emit(Instructions::SetUpvalue, upvalue, r, 0, line);
@@ -786,6 +1028,8 @@ impl<'src> Compiler<'src> {
                 compiler.emit_return(Instructions::ReturnNil, 0, line);
             }
         }
+
+        optimize_chunk(&mut compiler.chunk);
 
         Ok(compiler.finish())
     }

@@ -194,7 +194,7 @@ impl Vm {
                 let frame = self.frames.last().unwrap();
                 let func = self
                     .heap
-                    .get_function(self.heap.get_closure(frame.closure)?.function)?;
+                    .get_function(frame.function)?;
 
                 load_frame_with!(frame, func);
             };
@@ -266,13 +266,13 @@ impl Vm {
         }
 
         macro_rules! invoke_call {
-            ($src:expr, $num_args:expr) => {{
+            ($src:expr, $num_args:expr, $ret:expr) => {{
                 let v = reg!($src);
                 if v.is_global_function() {
-                    let arguments = reg_range!($src + 1, $src + $num_args + 1).to_vec();
+                    let arguments = reg_range!($ret + 1, $ret + $num_args + 1).to_vec();
                     let f = self.heap.get_global_function(v.unwrap_gc())?;
                     let v = (f.call)(&arguments, &mut self.stack[..], &mut self.heap);
-                    reg!($src) = v;
+                    reg!($ret) = v;
                 }
                 else if v.is_closure() {
                     let c = self.heap.get_closure(v.unwrap_gc())?;
@@ -289,8 +289,8 @@ impl Vm {
                         closure: v.unwrap_gc(),
                         function: c.function,
                         ip: 0,
-                        base: (base + $src  as usize) as u32 + 1,
-                        call_dst: $src,
+                        base: (base + $ret  as usize) as u32 + 1,
+                        call_dst: $ret,
                         args_count: $num_args
                     });
 
@@ -312,7 +312,7 @@ impl Vm {
                         return Err(EvaluateError::InvalidArgCount);
                     }
 
-                    let args_start = base + $src as usize + 1;
+                    let args_start = base + $ret as usize + 1;
                     self.shift_call_args_right(args_start, $num_args as usize);
                     self.stack[args_start] = receiver;
 
@@ -322,8 +322,8 @@ impl Vm {
                         closure: closure_id,
                         function: function_id,
                         ip: 0,
-                        base: (base + $src as usize) as u32 + 1,
-                        call_dst: $src,
+                        base: (base + $ret as usize) as u32 + 1,
+                        call_dst: $ret,
                         args_count: $num_args,
                     });
 
@@ -336,7 +336,7 @@ impl Vm {
                         class: class_id,
                         fields: vec![],
                     }));
-                    reg!($src) = Value::instance(instance_id);
+                    reg!($ret) = Value::instance(instance_id);
 
                     let init_name = self.heap.alloc(Object::String("init".to_string()));
                     if let Some(method_id) = self.find_method_in_class(class_id, init_name) {
@@ -350,7 +350,7 @@ impl Vm {
                             return Err(EvaluateError::InvalidArgCount);
                         }
 
-                        let args_start = base + $src as usize + 1;
+                        let args_start = base + $ret as usize + 1;
                         self.shift_call_args_right(args_start, $num_args as usize);
                         self.stack[args_start] = Value::instance(instance_id);
 
@@ -360,8 +360,8 @@ impl Vm {
                             closure: method_id,
                             function: function_id,
                             ip: 0,
-                            base: (base + $src as usize) as u32 + 1,
-                            call_dst: $src,
+                            base: (base + $ret as usize) as u32 + 1,
+                            call_dst: $ret,
                             args_count: $num_args,
                         });
 
@@ -442,6 +442,44 @@ impl Vm {
                 }
                 (Instructions::Div, dst, lhs, rhs) => {
                     reg!(dst) = Value::number(reg!(lhs).as_number()? / reg!(rhs).as_number()?)
+                }
+
+                (Instructions::AddI8, dst, src, imm) => {
+                    let imm = u8::cast_signed(imm) as f64;
+                    reg!(dst) = Value::number(reg!(src).as_number()? + imm)
+                }
+                (Instructions::SubI8, dst, src, imm) => {
+                    let imm = u8::cast_signed(imm) as f64;
+                    reg!(dst) = Value::number(reg!(src).as_number()? - imm)
+                }
+                (Instructions::MulI8, dst, src, imm) => {
+                    let imm = u8::cast_signed(imm) as f64;
+                    reg!(dst) = Value::number(reg!(src).as_number()? * imm)
+                }
+                (Instructions::DivI8, dst, src, imm) => {
+                    let imm = u8::cast_signed(imm) as f64;
+                    reg!(dst) = Value::number(reg!(src).as_number()? / imm)
+                }
+
+                (Instructions::AddI16Assign, ..) => {
+                    let (_, dst, imm) = get_w16(instruction);
+                    let imm = u16::cast_signed(imm) as f64;
+                    reg!(dst) = Value::number(reg!(dst).as_number()? + imm)
+                }
+                (Instructions::SubI16Assign, ..) => {
+                    let (_, dst, imm) = get_w16(instruction);
+                    let imm = u16::cast_signed(imm) as f64;
+                    reg!(dst) = Value::number(reg!(dst).as_number()? - imm)
+                }
+                (Instructions::MulI16Assign, ..) => {
+                    let (_, dst, imm) = get_w16(instruction);
+                    let imm = u16::cast_signed(imm) as f64;
+                    reg!(dst) = Value::number(reg!(dst).as_number()? * imm)
+                }
+                (Instructions::DivI16Assign, ..) => {
+                    let (_, dst, imm) = get_w16(instruction);
+                    let imm = u16::cast_signed(imm) as f64;
+                    reg!(dst) = Value::number(reg!(dst).as_number()? / imm)
                 }
 
                 // Comp
@@ -650,8 +688,14 @@ impl Vm {
 
                 // Call
 
-                (Instructions::Call, src, num_args, _) => {
-                    invoke_call!(src, num_args);
+                (Instructions::Call, src, num_args, ret) => {
+                    invoke_call!(src, num_args, ret);
+                }
+
+                (Instructions::CallGlobal, global_idx, num_args, ret) => {
+                    let callee = global_ref!(global_idx);
+                    reg!(ret) = callee;
+                    invoke_call!(ret, num_args, ret);
                 }
 
                 (Instructions::CallMethod, src, name_reg, num_args) => {
@@ -665,7 +709,7 @@ impl Vm {
                     let instance_id = receiver.as_instance()?;
                     if let Some(field_value) = self.find_instance_field(instance_id, name_id) {
                         reg!(src) = field_value;
-                        invoke_call!(src, num_args);
+                        invoke_call!(src, num_args, src);
                     } else {
                         let class_id = self.heap.get_instance(instance_id)?.class;
                         if let Some(method_id) = self.find_method_in_class(class_id, name_id) {
